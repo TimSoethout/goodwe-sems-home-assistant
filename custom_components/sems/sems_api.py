@@ -2548,7 +2548,8 @@ class SemsApi:
         parameters (A0400, #294), and also rejects requesting every group at
         once. Each request therefore asks for ``telecounting_real`` plus one
         period group. Today and lifetime are polled every cycle; the slower
-        week/month/year groups are refreshed at most every few minutes.
+        week/month/year groups are refreshed one stale group at a time at most
+        every few minutes.
 
         Cached slow groups are only reused on the local day they were fetched,
         and never cached during the midnight rollover window: SEMS can report
@@ -2566,6 +2567,7 @@ class SemsApi:
         local_now = dt_util.now()
         today = local_now.date().isoformat()
         cached_groups: list[dict[str, Any]] | None = None
+        slow_group_times: dict[str, float] = {}
         if (
             cached is not None
             and isinstance(cached[1], dict)
@@ -2573,18 +2575,37 @@ class SemsApi:
             and isinstance(cached[1].get("groups"), list)
         ):
             cached_groups = cached[1]["groups"]
-        refresh_slow = (
-            cached is None
-            or cached_groups is None
-            or now - cached[0] >= _WEB_TELECOUNTING_SLOW_GROUPS_TTL_SECONDS
-        )
+            raw_group_times = cached[1].get("group_times")
+            if isinstance(raw_group_times, dict):
+                slow_group_times = {
+                    group: timestamp
+                    for group, timestamp in raw_group_times.items()
+                    if group in _WEB_TELECOUNTING_SLOW_GROUPS
+                    and isinstance(timestamp, (int, float))
+                }
+        stale_slow_group: str | None = None
+        if not _in_midnight_rollover(local_now):
+            stale_slow_group = next(
+                (
+                    group
+                    for group in _WEB_TELECOUNTING_SLOW_GROUPS
+                    if group not in slow_group_times
+                    or now - slow_group_times[group]
+                    >= _WEB_TELECOUNTING_SLOW_GROUPS_TTL_SECONDS
+                ),
+                None,
+            )
         groups = list(_WEB_TELECOUNTING_FAST_GROUPS)
-        if refresh_slow:
-            groups.extend(_WEB_TELECOUNTING_SLOW_GROUPS)
+        if stale_slow_group is not None:
+            groups.append(stale_slow_group)
 
         merged: list[dict[str, Any]] = []
-        slow_groups: list[dict[str, Any]] = []
-        slow_groups_received: set[str] = set()
+        slow_groups = (
+            [group for group in cached_groups if isinstance(group, dict)]
+            if cached_groups is not None
+            else []
+        )
+        slow_group_received = False
         last_error: Exception | None = None
         succeeded = 0
         for group in groups:
@@ -2609,28 +2630,49 @@ class SemsApi:
                 merged.extend(group_items)
                 if group in _WEB_TELECOUNTING_SLOW_GROUPS:
                     if any(item.get("code") == group for item in group_items):
-                        slow_groups_received.add(group)
-                    slow_groups.extend(
-                        item
-                        for item in group_items
-                        if item.get("code") != _WEB_TELECOUNTING_REAL_GROUP
-                    )
+                        slow_group_received = True
+                        slow_groups = [
+                            item for item in slow_groups if item.get("code") != group
+                        ]
+                        slow_groups.extend(
+                            item
+                            for item in group_items
+                            if item.get("code") != _WEB_TELECOUNTING_REAL_GROUP
+                        )
+                        slow_group_times[group] = now
 
         if succeeded == 0:
             if last_error is not None:
                 raise last_error
             return None
 
-        if refresh_slow and all(
-            group in slow_groups_received for group in _WEB_TELECOUNTING_SLOW_GROUPS
+        if (
+            stale_slow_group is not None
+            and not slow_group_received
+            and not slow_groups
+            and last_error is not None
         ):
-            if not _in_midnight_rollover(local_now):
-                self._set_web_cache_entry(
-                    cache_key, (now, {"date": today, "groups": slow_groups})
-                )
-        elif cached_groups is not None:
+            raise last_error
+
+        if slow_group_received and not _in_midnight_rollover(local_now):
+            self._set_web_cache_entry(
+                cache_key,
+                (
+                    now,
+                    {
+                        "date": today,
+                        "groups": [
+                            item
+                            for item in slow_groups
+                            if item.get("code") != _WEB_TELECOUNTING_REAL_GROUP
+                        ],
+                        "group_times": slow_group_times,
+                    },
+                ),
+            )
+        if not _in_midnight_rollover(local_now) and slow_groups:
             # Cached groups go first so freshly fetched factors take precedence.
-            merged = [*cached_groups, *merged]
+            merged = [*slow_groups, *merged]
         return merged
 
     def getWebInverterTelecounting(  # noqa: C901, PLR0912
@@ -2642,15 +2684,43 @@ class SemsApi:
         device_type: str = "INVERTER",
     ) -> dict[str, Any]:
         """Get normalized inverter energy counters from SEMS+ Web."""
-        result = self._fetch_web_telecounting_groups(
-            powerStationId,
-            serialNumber,
-            device_type,
-            renewToken,
-            maxTokenRetries,
-            "getWebInverterTelecounting API call",
-        )
+        cache_key = f"counters:{powerStationId}:{serialNumber}:{device_type}"
+        try:
+            result = self._fetch_web_telecounting_groups(
+                powerStationId,
+                serialNumber,
+                device_type,
+                renewToken,
+                maxTokenRetries,
+                "getWebInverterTelecounting API call",
+            )
+        except OutOfRetries, SemsRateLimitedError:
+            cached = self._get_web_cache_entry(cache_key)
+            if cached and isinstance(cached[1], dict):
+                previous = {
+                    key: value
+                    for key, value in cached[1].items()
+                    if not key.startswith("_")
+                }
+                if device_type == "SMART_METER":
+                    for key in _SMART_METER_DAILY_COUNTER_KEYS:
+                        previous.pop(key, None)
+                if previous:
+                    return previous
+            raise
         if result is None:
+            cached = self._get_web_cache_entry(cache_key)
+            if cached and isinstance(cached[1], dict):
+                previous = {
+                    key: value
+                    for key, value in cached[1].items()
+                    if not key.startswith("_")
+                }
+                if device_type == "SMART_METER":
+                    for key in _SMART_METER_DAILY_COUNTER_KEYS:
+                        previous.pop(key, None)
+                if previous:
+                    return previous
             raise OutOfRetries("SEMS+ counter request failed")
         factors = self._flatten_web_factors(
             result if isinstance(result, list) else None
@@ -2674,7 +2744,6 @@ class SemsApi:
             for key in _SMART_METER_COUNTER_KEYS:
                 if (value := self._numeric_web_factor(factors, key)) is not None:
                     counters[key] = value
-        cache_key = f"counters:{powerStationId}:{serialNumber}:{device_type}"
         cached = self._get_web_cache_entry(cache_key)
         previous = cached[1] if cached and isinstance(cached[1], dict) else {}
         previous_periods = previous.get("_periods", {})
@@ -2690,15 +2759,23 @@ class SemsApi:
                 "Keeping SEMS+ counters for %s during the midnight rollover",
                 redact_value(serialNumber),
             )
-            return (
-                {
+            if previous:
+                retained = {
                     key: value
                     for key, value in previous.items()
                     if not key.startswith("_")
                 }
-                if previous
-                else {}
-            )
+                missing_daily_keys = {
+                    "eday",
+                    "eChargeDay",
+                    "eDischargeDay",
+                    *_SMART_METER_DAILY_COUNTER_KEYS,
+                }
+                for key in missing_daily_keys:
+                    if key not in counters:
+                        retained.pop(key, None)
+                return retained
+            return {}
         counter_periods = {
             "eday": now.date().isoformat(),
             "eweek": f"{now.isocalendar().year}-W{now.isocalendar().week}",
@@ -2823,6 +2900,11 @@ class SemsApi:
                     redact_value(serialNumber),
                 )
                 counters[key] = old_value
+        for key, value in previous.items():
+            if not key.startswith("_") and key not in counters:
+                if key in _SMART_METER_DAILY_COUNTER_KEYS:
+                    continue
+                counters[key] = value
         if counters:
             self._set_web_cache_entry(
                 cache_key,
