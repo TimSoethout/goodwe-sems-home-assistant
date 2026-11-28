@@ -30,7 +30,11 @@ from .const import (
     redact_sensitive_text,
 )
 from .device import device_info_for_inverter, is_inverter
-from .ev_charger import async_add_coordinator_entities, ev_charger_switches
+from .ev_charger import (
+    async_add_coordinator_entities,
+    async_reconcile_coordinator_entities,
+    ev_charger_switches_reconciliation,
+)
 from .models import BatteryFunction, InverterRecord
 
 _LOGGER = logging.getLogger(__name__)
@@ -280,6 +284,11 @@ async def async_setup_entry(
         async_add_entities,
         lambda coordinator: [
             *_switch_entities(coordinator, config_entry),
-            *ev_charger_switches(coordinator),
         ],
+    )
+    async_reconcile_coordinator_entities(
+        coordinator,
+        config_entry,
+        async_add_entities,
+        ev_charger_switches_reconciliation,
     )

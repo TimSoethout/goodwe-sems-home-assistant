@@ -860,6 +860,260 @@ async def test_ev_charger_entities_added_when_data_returns(
         assert "does not generate unique IDs" not in caplog.text
 
 
+async def test_ev_charger_capability_retirement_and_reappearance(
+    hass: HomeAssistant,
+) -> None:
+    """Test a stable missing capability retires once and can be discovered again."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Test",
+        data={CONF_USERNAME: "u", CONF_PASSWORD: "p", CONF_STATION_ID: STATION_ID},
+    )
+    entry.add_to_hass(hass)
+    charger = {
+        "sn": CHARGER_SN,
+        "name": "Wallbox",
+        "factors": {},
+        "mode_info": MODE_INFO,
+        "detail": DETAIL,
+        "charge_log": {"workStu": 8, "status": 0},
+        "unavailable_sources": set(),
+    }
+    data = {
+        "inverter": [
+            {"invert_full": {"sn": "INV1", "name": "Inverter", "status": 1, "pac": 1}}
+        ],
+        "ev_chargers": {CHARGER_SN: charger},
+    }
+    ent_reg = er.async_get(hass)
+
+    def entity_id() -> str | None:
+        return ent_reg.async_get_entity_id(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{CHARGER_SN}-ev-config-phaseSwitch",
+        )
+
+    with (
+        patch("custom_components.sems.sems_api.SemsApi.getData", return_value=data),
+        patch(
+            "custom_components.sems.sems_api.SemsApi.getEnergyStorageIntegratedCabinets",
+            return_value=[],
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entity_id() is not None
+
+        charger["detail"] = {}
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert entity_id() is not None
+
+        charger["detail"] = DETAIL
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert entity_id() is not None
+
+        charger["detail"] = {}
+        for _ in range(2):
+            await entry.runtime_data.coordinator.async_refresh()
+            await hass.async_block_till_done()
+            assert entity_id() is not None
+
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert entity_id() is None
+
+        charger["detail"] = DETAIL
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert entity_id() is not None
+
+
+async def test_ev_charger_unavailable_source_retains_capability(
+    hass: HomeAssistant,
+) -> None:
+    """Test a capability stays registered while its source is unavailable."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Test",
+        data={CONF_USERNAME: "u", CONF_PASSWORD: "p", CONF_STATION_ID: STATION_ID},
+    )
+    entry.add_to_hass(hass)
+    charger = {
+        "sn": CHARGER_SN,
+        "name": "Wallbox",
+        "factors": {},
+        "mode_info": MODE_INFO,
+        "detail": DETAIL,
+        "charge_log": {"workStu": 8, "status": 0},
+        "unavailable_sources": set(),
+    }
+    data = {
+        "inverter": [
+            {"invert_full": {"sn": "INV1", "name": "Inverter", "status": 1, "pac": 1}}
+        ],
+        "ev_chargers": {CHARGER_SN: charger},
+    }
+    ent_reg = er.async_get(hass)
+
+    def entity_id() -> str | None:
+        return ent_reg.async_get_entity_id(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{CHARGER_SN}-ev-config-phaseSwitch",
+        )
+
+    with (
+        patch("custom_components.sems.sems_api.SemsApi.getData", return_value=data),
+        patch(
+            "custom_components.sems.sems_api.SemsApi.getEnergyStorageIntegratedCabinets",
+            return_value=[],
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entity_id() is not None
+
+        charger["detail"] = {}
+        charger["unavailable_sources"] = {"detail"}
+        for _ in range(3):
+            await entry.runtime_data.coordinator.async_refresh()
+            await hass.async_block_till_done()
+            assert entity_id() is not None
+
+
+async def test_ev_charger_disappears_after_three_refreshes(
+    hass: HomeAssistant,
+) -> None:
+    """Test a missing EV charger retires all of its dynamic entities."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Test",
+        data={CONF_USERNAME: "u", CONF_PASSWORD: "p", CONF_STATION_ID: STATION_ID},
+    )
+    entry.add_to_hass(hass)
+    charger = {
+        "sn": CHARGER_SN,
+        "name": "Wallbox",
+        "factors": {"volt": {"value": 230.0, "unit": "V", "source": "telemetry"}},
+        "mode_info": MODE_INFO,
+        "detail": DETAIL,
+        "charge_log": {"workStu": 6, "status": 1},
+        "unavailable_sources": set(),
+    }
+    data = {
+        "inverter": [
+            {"invert_full": {"sn": "INV1", "name": "Inverter", "status": 1, "pac": 1}}
+        ],
+        "ev_chargers": {CHARGER_SN: charger},
+    }
+    ent_reg = er.async_get(hass)
+
+    def ids() -> tuple[str | None, str | None, str | None, str | None]:
+        return (
+            ent_reg.async_get_entity_id(
+                Platform.SENSOR, DOMAIN, f"{CHARGER_SN}-ev-status"
+            ),
+            ent_reg.async_get_entity_id(
+                Platform.SENSOR, DOMAIN, f"{CHARGER_SN}-ev-volt"
+            ),
+            ent_reg.async_get_entity_id(
+                Platform.SWITCH, DOMAIN, f"{CHARGER_SN}-ev-charging"
+            ),
+            ent_reg.async_get_entity_id(
+                Platform.SELECT, DOMAIN, f"{CHARGER_SN}-ev-charge-mode"
+            ),
+        )
+
+    with (
+        patch("custom_components.sems.sems_api.SemsApi.getData", return_value=data),
+        patch(
+            "custom_components.sems.sems_api.SemsApi.getEnergyStorageIntegratedCabinets",
+            return_value=[],
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert all(entity_id is not None for entity_id in ids())
+
+        data["ev_chargers"] = {}
+        for _ in range(2):
+            await entry.runtime_data.coordinator.async_refresh()
+            await hass.async_block_till_done()
+            assert all(entity_id is not None for entity_id in ids())
+
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert all(entity_id is None for entity_id in ids())
+
+
+async def test_ev_charger_factor_updates_existing_entity(
+    hass: HomeAssistant,
+) -> None:
+    """Test an existing dynamic factor updates unit and value without duplication."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Test",
+        data={CONF_USERNAME: "u", CONF_PASSWORD: "p", CONF_STATION_ID: STATION_ID},
+    )
+    entry.add_to_hass(hass)
+    charger = {
+        "sn": CHARGER_SN,
+        "name": "Wallbox",
+        "factors": {"volt": {"value": 230.0, "unit": "V", "source": "telemetry"}},
+        "mode_info": MODE_INFO,
+        "detail": DETAIL,
+        "charge_log": {"workStu": 6, "status": 1},
+        "unavailable_sources": set(),
+    }
+    data = {
+        "inverter": [
+            {"invert_full": {"sn": "INV1", "name": "Inverter", "status": 1, "pac": 1}}
+        ],
+        "ev_chargers": {CHARGER_SN: charger},
+    }
+
+    ent_reg = er.async_get(hass)
+    with (
+        patch("custom_components.sems.sems_api.SemsApi.getData", return_value=data),
+        patch(
+            "custom_components.sems.sems_api.SemsApi.getEnergyStorageIntegratedCabinets",
+            return_value=[],
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        entity_id = ent_reg.async_get_entity_id(
+            Platform.SENSOR,
+            DOMAIN,
+            f"{CHARGER_SN}-ev-volt",
+        )
+        assert entity_id is not None
+        assert hass.states.get(entity_id).state == "230.0"
+        assert hass.states.get(entity_id).attributes["unit_of_measurement"] == "V"
+
+        charger["factors"]["volt"] = {
+            "value": 231.5,
+            "unit": "kW",
+            "source": "telemetry",
+        }
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert (
+            ent_reg.async_get_entity_id(
+                Platform.SENSOR,
+                DOMAIN,
+                f"{CHARGER_SN}-ev-volt",
+            )
+            == entity_id
+        )
+        assert hass.states.get(entity_id).state == "231.5"
+        assert hass.states.get(entity_id).attributes["unit_of_measurement"] == "kW"
+
+
 def test_get_web_ev_charger_model_missing_from_mode_info():
     """Test settings stay available when SEMS+ reports no model to query."""
 
