@@ -16,7 +16,6 @@ from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.sems import SemsDataUpdateCoordinator
 from custom_components.sems.const import (
     CONF_STATION_ID,
     DEFAULT_SCAN_INTERVAL,
@@ -25,6 +24,7 @@ from custom_components.sems.const import (
     MIN_SCAN_INTERVAL,
     scan_interval_seconds,
 )
+from custom_components.sems.coordinator import SemsDataUpdateCoordinator
 from custom_components.sems.sems_api import SemsApi, SemsAuthError
 
 MOCK_USERNAME = "user@example.com"
