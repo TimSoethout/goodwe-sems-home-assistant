@@ -18,17 +18,17 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.sems import (
-    SemsDataUpdateCoordinator,
-    _device_config_entry_ids,
-    _normalize_battery_cabinets,
-    _normalize_cabinet_index,
-    _normalize_station_data,
-    _parse_battery_menu,
-    _shared_clients,
-)
+from custom_components.sems import _device_config_entry_ids
 from custom_components.sems.const import CONF_STATION_ID, DOMAIN, GOODWE_SPELLING
+from custom_components.sems.coordinator import SemsDataUpdateCoordinator
 from custom_components.sems.models import SemsData
+from custom_components.sems.normalization import (
+    normalize_battery_cabinets,
+    normalize_cabinet_index,
+    normalize_station_data,
+    parse_battery_menu,
+)
+from custom_components.sems.runtime import _shared_clients
 from custom_components.sems.sems_api import (
     OutOfRetries,
     SemsApi,
@@ -181,10 +181,10 @@ async def test_coordinator_requests_reauth(hass: HomeAssistant) -> None:
 
 def test_normalize_cabinet_index() -> None:
     """Cabinet indices use an integer API contract."""
-    assert _normalize_cabinet_index(3) == 3
-    assert _normalize_cabinet_index("4") == 4
-    assert _normalize_cabinet_index("not-a-number") == 0
-    assert _normalize_cabinet_index(True) == 0
+    assert normalize_cabinet_index(3) == 3
+    assert normalize_cabinet_index("4") == 4
+    assert normalize_cabinet_index("not-a-number") == 0
+    assert normalize_cabinet_index(True) == 0
 
 
 def test_normalize_prefetched_battery_cabinets() -> None:
@@ -200,7 +200,7 @@ def test_normalize_prefetched_battery_cabinets() -> None:
         }
     }
 
-    cabinets = _normalize_battery_cabinets(data)
+    cabinets = normalize_battery_cabinets(data)
 
     assert len(cabinets) == 1
     assert cabinets[0].serial_number == "INV1"
@@ -212,25 +212,24 @@ def test_normalize_prefetched_battery_cabinets() -> None:
 def test_normalize_station_data_rejects_non_mapping() -> None:
     """The API envelope itself must be a mapping."""
     with pytest.raises(UpdateFailed, match="invalid station data"):
-        _normalize_station_data([], MOCK_STATION_ID_1, lambda current_sn: current_sn)
+        normalize_station_data([], MOCK_STATION_ID_1, lambda current_sn: current_sn)
 
 
 def test_parse_battery_menu() -> None:
     """Battery menu parsing ignores malformed and unsupported entries."""
-    assert _parse_battery_menu({}) == {}
-    assert _parse_battery_menu({"functionMenus": {"children": None}}) == {}
+    assert parse_battery_menu({}) == {}
+    assert parse_battery_menu({"functionMenus": {"children": None}}) == {}
     assert (
-        _parse_battery_menu({"functionMenus": {"children": [{"functions": None}]}})
-        == {}
+        parse_battery_menu({"functionMenus": {"children": [{"functions": None}]}}) == {}
     )
     assert (
-        _parse_battery_menu(
+        parse_battery_menu(
             {"functionMenus": {"children": [None, {"functions": [None, {}]}]}}
         )
         == {}
     )
 
-    parsed = _parse_battery_menu(
+    parsed = parse_battery_menu(
         {
             "functionMenus": {
                 "children": [
@@ -272,7 +271,7 @@ def test_normalize_station_data_keeps_optional_shapes_typed() -> None:
         "ev_chargers": {"CHG1": {"sn": "CHG1"}},
     }
 
-    normalized = _normalize_station_data(
+    normalized = normalize_station_data(
         data,
         MOCK_STATION_ID_1,
         lambda current_sn: current_sn,
