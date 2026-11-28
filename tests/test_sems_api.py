@@ -2725,6 +2725,66 @@ class TestSemsApi:
 
         assert getattr(self.api, method_name)("station", "SN1") == {}
 
+    @patch.object(
+        SemsApi,
+        "_make_api_call",
+        side_effect=SemsRateLimitedError(retry_after=60),
+    )
+    def test_get_web_inverter_telecounting_keeps_cached_counters_during_429(
+        self, mock_api_call
+    ):
+        """A telecounting 429 preserves the last valid normalized counters."""
+        cache_key = "counters:station:SN1:INVERTER"
+        self.api._web_cache[cache_key] = (
+            1000.0,
+            {
+                "capacity": 5.0,
+                "eday": 1.5,
+                "eweek": 10.0,
+                "thismonthetotle": 20.0,
+                "eyear": 30.0,
+                "etotal": 100.0,
+                "_periods": {},
+            },
+        )
+
+        assert self.api.getWebInverterTelecounting("station", "SN1") == {
+            "capacity": 5.0,
+            "eday": 1.5,
+            "eweek": 10.0,
+            "thismonthetotle": 20.0,
+            "eyear": 30.0,
+            "etotal": 100.0,
+        }
+
+    @patch.object(SemsApi, "_make_api_call")
+    def test_get_web_inverter_telecounting_cold_start_429_remains_unavailable(
+        self, mock_api_call
+    ):
+        """A cold start cannot publish counter data that it never received."""
+
+        def fake_api_call(url_part, *args, **kwargs):
+            group = url_part.split("&groups=")[-1]
+            if group in {
+                "telecounting_week",
+                "telecounting_month",
+                "telecounting_year",
+            }:
+                raise SemsRateLimitedError(retry_after=60)
+            code, value = {
+                "telecounting_today": ("proPvStatsToday", "1.5"),
+                "telecounting_lifetime": ("proPvStatsTotal", "100"),
+            }[group]
+            return [
+                {"code": "telecounting_real", "factors": []},
+                {"code": group, "factors": [{"code": code, "data": value}]},
+            ]
+
+        mock_api_call.side_effect = fake_api_call
+
+        with pytest.raises(SemsRateLimitedError):
+            self.api.getWebInverterTelecounting("station", "SN1")
+
     @patch.object(SemsApi, "_make_api_call", return_value=[])
     def test_get_web_data_uses_discovered_device_type(self, mock_api_call):
         """Test cabinet telemetry and telecounting use the discovered type."""
@@ -2787,27 +2847,101 @@ class TestSemsApi:
             "eday": 1.5,
             "etotal": 100.0,
             "eweek": 10.0,
-            "thismonthetotle": 20.0,
-            "eyear": 30.0,
         }
         assert self.api.getWebInverterTelecounting("station", "SN1") == expected
-        assert mock_api_call.call_count == 5
+        assert mock_api_call.call_count == 3
 
-        # Within the slow-group TTL only today and lifetime are refreshed.
+        # The next missing period is refreshed in a separate poll.
         mock_api_call.reset_mock()
         mock_monotonic.return_value = 1300.0
         factors["telecounting_today"] = ("proPvStatsToday", "2.5")
         assert self.api.getWebInverterTelecounting("station", "SN1") == {
             **expected,
             "eday": 2.5,
+            "thismonthetotle": 20.0,
         }
-        assert mock_api_call.call_count == 2
+        assert mock_api_call.call_count == 3
 
-        # After the TTL the slow groups are fetched again.
+        # After each slow-group TTL expires, only that stale group is fetched.
         mock_api_call.reset_mock()
         mock_monotonic.return_value = 1700.0
         self.api.getWebInverterTelecounting("station", "SN1")
-        assert mock_api_call.call_count == 5
+        assert mock_api_call.call_count == 3
+
+    @patch("custom_components.sems.sems_api.time.monotonic")
+    @patch("custom_components.sems.sems_api.dt_util.now")
+    @patch.object(SemsApi, "_make_api_call")
+    def test_get_web_inverter_telecounting_spreads_slow_group_refreshes(
+        self, mock_api_call, mock_now, mock_monotonic
+    ):
+        """Refresh stale week, month, and year groups across separate polls."""
+        mock_now.return_value = datetime(2026, 11, 20, 12)
+        factors = {
+            "telecounting_today": ("proPvStatsToday", "1.5"),
+            "telecounting_lifetime": ("proPvStatsTotal", "100"),
+            "telecounting_week": ("proPvStatsWeek", "10"),
+            "telecounting_month": ("proPvStatsMonth", "20"),
+            "telecounting_year": ("proPvStatsYear", "30"),
+        }
+
+        def fake_api_call(url_part, *args, **kwargs):
+            groups = url_part.split("&groups=")[1:]
+            code, value = factors[groups[1]]
+            return [
+                {"code": "telecounting_real", "factors": []},
+                {"code": groups[1], "factors": [{"code": code, "data": value}]},
+            ]
+
+        mock_api_call.side_effect = fake_api_call
+
+        mock_monotonic.return_value = 1000.0
+        self.api.getWebInverterTelecounting("station", "SN1")
+        slow_groups = [
+            call.args[0].split("&groups=")[-1]
+            for call in mock_api_call.call_args_list
+            if "&groups=telecounting_" in call.args[0]
+            and call.args[0].split("&groups=")[-1] != "telecounting_today"
+            and call.args[0].split("&groups=")[-1] != "telecounting_lifetime"
+        ]
+        assert slow_groups == ["telecounting_week"]
+        assert mock_api_call.call_count == 3
+
+        mock_api_call.reset_mock()
+        mock_monotonic.return_value = 1060.0
+        self.api.getWebInverterTelecounting("station", "SN1")
+        slow_groups = [
+            call.args[0].split("&groups=")[-1]
+            for call in mock_api_call.call_args_list
+            if "&groups=telecounting_" in call.args[0]
+            and call.args[0].split("&groups=")[-1]
+            not in {
+                "telecounting_today",
+                "telecounting_lifetime",
+            }
+        ]
+        assert slow_groups == ["telecounting_month"]
+        assert mock_api_call.call_count == 3
+
+        mock_api_call.reset_mock()
+        mock_monotonic.return_value = 1120.0
+        self.api.getWebInverterTelecounting("station", "SN1")
+        slow_groups = [
+            call.args[0].split("&groups=")[-1]
+            for call in mock_api_call.call_args_list
+            if "&groups=telecounting_" in call.args[0]
+            and call.args[0].split("&groups=")[-1]
+            not in {
+                "telecounting_today",
+                "telecounting_lifetime",
+            }
+        ]
+        assert slow_groups == ["telecounting_year"]
+        assert mock_api_call.call_count == 3
+
+        mock_api_call.reset_mock()
+        mock_monotonic.return_value = 1180.0
+        self.api.getWebInverterTelecounting("station", "SN1")
+        assert mock_api_call.call_count == 2
 
     @patch("custom_components.sems.sems_api.time.monotonic")
     @patch("custom_components.sems.sems_api.dt_util.now")
@@ -2855,14 +2989,14 @@ class TestSemsApi:
         week["value"] = "0.5"
         mock_api_call.reset_mock()
         assert self.api.getWebInverterTelecounting("station", "SN1")["eweek"] == 0.5
-        assert mock_api_call.call_count == 5
+        assert mock_api_call.call_count == 3
 
         # Later polls on the same day reuse the fresh cache.
         mock_now.return_value = datetime(2026, 11, 23, 0, 25)
         mock_monotonic.return_value = 33_900.0
         mock_api_call.reset_mock()
         assert self.api.getWebInverterTelecounting("station", "SN1")["eweek"] == 0.5
-        assert mock_api_call.call_count == 2
+        assert mock_api_call.call_count == 3
 
     @patch("custom_components.sems.sems_api.time.monotonic")
     @patch("custom_components.sems.sems_api.dt_util.now")
@@ -2897,33 +3031,28 @@ class TestSemsApi:
             "eday": 1.5,
             "etotal": 100.0,
             "eweek": 10.0,
-            "thismonthetotle": 20.0,
-            "eyear": 30.0,
         }
 
         factors["telecounting_week"] = ("proPvStatsWeek", "11")
         factors["telecounting_month"] = ("proPvStatsMonth", "21")
-        factors["telecounting_year"] = ("proPvStatsYear", "31")
         failed_group = "telecounting_month"
-        mock_monotonic.return_value = 1700.0
+        mock_monotonic.return_value = 1060.0
         mock_api_call.reset_mock()
         assert self.api.getWebInverterTelecounting("station", "SN1") == {
             "eday": 1.5,
             "etotal": 100.0,
-            "eweek": 11.0,
-            "thismonthetotle": 20.0,
-            "eyear": 31.0,
+            "eweek": 10.0,
         }
-        assert mock_api_call.call_count == 5
+        assert mock_api_call.call_count == 3
 
         failed_group = None
-        mock_monotonic.return_value = 1701.0
+        mock_monotonic.return_value = 1061.0
         mock_api_call.reset_mock()
         assert (
             self.api.getWebInverterTelecounting("station", "SN1")["thismonthetotle"]
             == 21.0
         )
-        assert mock_api_call.call_count == 5
+        assert mock_api_call.call_count == 3
 
     @patch.object(SemsApi, "_make_api_call", side_effect=OutOfRetries("A0400"))
     def test_get_web_inverter_telecounting_all_groups_fail(self, mock_api_call):
