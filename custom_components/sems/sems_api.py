@@ -11,6 +11,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple, TypeVar, cast
 from urllib.parse import urlsplit
@@ -172,6 +173,92 @@ _WEB_TELECOUNTING_SLOW_GROUPS = (
 _WEB_TELECOUNTING_SLOW_GROUPS_TTL_SECONDS = 600
 
 
+@dataclass(frozen=True, slots=True)
+class _SlowTelecountingCacheState:
+    """Cohesive cache state for staggered telecounting slow groups."""
+
+    date: str
+    groups: tuple[dict[str, Any], ...] = ()
+    group_times: dict[str, float] = field(default_factory=dict)
+
+    @classmethod
+    def load(
+        cls,
+        payload: Any,
+        today: str,
+    ) -> _SlowTelecountingCacheState:
+        """Load same-day slow-group state, rejecting malformed cache data."""
+        if not isinstance(payload, dict):
+            return cls(date=today)
+        if payload.get("date") != today:
+            return cls(date=today)
+        raw_groups = payload.get("groups")
+        groups = (
+            tuple(group for group in raw_groups if isinstance(group, dict))
+            if isinstance(raw_groups, list)
+            else ()
+        )
+        raw_group_times = payload.get("group_times")
+        group_times = (
+            {
+                group: timestamp
+                for group, timestamp in raw_group_times.items()
+                if group in _WEB_TELECOUNTING_SLOW_GROUPS
+                and isinstance(timestamp, (int, float))
+            }
+            if isinstance(raw_group_times, dict)
+            else {}
+        )
+        return cls(date=today, groups=groups, group_times=group_times)
+
+    def stale_group(self, now: float, local_now: datetime) -> str | None:
+        """Return one slow group that is stale, or none during rollover."""
+        if _in_midnight_rollover(local_now):
+            return None
+        return next(
+            (
+                group
+                for group in _WEB_TELECOUNTING_SLOW_GROUPS
+                if group not in self.group_times
+                or now - self.group_times[group]
+                >= _WEB_TELECOUNTING_SLOW_GROUPS_TTL_SECONDS
+            ),
+            None,
+        )
+
+    def merge_group(
+        self,
+        group: str,
+        group_items: list[dict[str, Any]],
+        now: float,
+    ) -> _SlowTelecountingCacheState:
+        """Replace one slow group and advance only its refresh timestamp."""
+        groups = tuple(item for item in self.groups if item.get("code") != group)
+        groups += tuple(
+            item
+            for item in group_items
+            if item.get("code") != _WEB_TELECOUNTING_REAL_GROUP
+        )
+        group_times = {**self.group_times, group: now}
+        return _SlowTelecountingCacheState(
+            date=self.date,
+            groups=groups,
+            group_times=group_times,
+        )
+
+    def payload(self) -> dict[str, Any]:
+        """Serialize state for the generic web cache."""
+        return {
+            "date": self.date,
+            "groups": [
+                item
+                for item in self.groups
+                if item.get("code") != _WEB_TELECOUNTING_REAL_GROUP
+            ],
+            "group_times": dict(self.group_times),
+        }
+
+
 def _in_midnight_rollover(now: datetime) -> bool:
     """Return True while SEMS may still report the previous day's counters.
 
@@ -198,6 +285,200 @@ _LIFETIME_COUNTER_KEYS = (
 )
 # A smart-meter counter drop seen on this many consecutive polls is accepted.
 _SMART_METER_DROP_ACCEPT_POLLS = 3
+
+
+@dataclass(frozen=True, slots=True)
+class _CounterReconciliationResult:
+    """Published counters and optional cache state after reconciliation."""
+
+    published: dict[str, Any]
+    cache_payload: dict[str, Any] | None
+
+
+class _CounterStateReconciler:
+    """Own counter rollover, plausibility, fallback, and cache invariants."""
+
+    @staticmethod
+    def reconcile(  # noqa: C901, PLR0912
+        *,
+        device_type: str,
+        serial_number: str,
+        now: datetime,
+        counters: dict[str, Any],
+        previous: dict[str, Any],
+    ) -> _CounterReconciliationResult:
+        """Reconcile fresh counters against the last valid normalized state."""
+        counters = dict(counters)
+        previous_periods = previous.get("_periods", {})
+        if not isinstance(previous_periods, dict):
+            previous_periods = {}
+
+        if _in_midnight_rollover(now):
+            _LOGGER.debug(
+                "Keeping SEMS+ counters for %s during the midnight rollover",
+                redact_value(serial_number),
+            )
+            if previous:
+                retained = {
+                    key: value
+                    for key, value in previous.items()
+                    if not key.startswith("_")
+                }
+                missing_daily_keys = {
+                    "eday",
+                    "eChargeDay",
+                    "eDischargeDay",
+                    *_SMART_METER_DAILY_COUNTER_KEYS,
+                }
+                for key in missing_daily_keys:
+                    if key not in counters:
+                        retained.pop(key, None)
+                return _CounterReconciliationResult(retained, None)
+            return _CounterReconciliationResult({}, None)
+
+        counter_periods = {
+            "eday": now.date().isoformat(),
+            "eweek": f"{now.isocalendar().year}-W{now.isocalendar().week}",
+            "thismonthetotle": f"{now.year}-{now.month}",
+            "eyear": str(now.year),
+            "eChargeDay": now.date().isoformat(),
+            "eDischargeDay": now.date().isoformat(),
+        }
+        for prefix in _SMART_METER_COUNTER_PREFIXES:
+            counter_periods.update(
+                {
+                    f"{prefix}Today": counter_periods["eday"],
+                    f"{prefix}Week": counter_periods["eweek"],
+                    f"{prefix}Month": counter_periods["thismonthetotle"],
+                    f"{prefix}Year": counter_periods["eyear"],
+                }
+            )
+        counter_periods = {
+            key: period for key, period in counter_periods.items() if key in counters
+        }
+
+        previous_drops = previous.get("_drops", {})
+        if not isinstance(previous_drops, dict):
+            previous_drops = {}
+        previous_rollovers = previous.get("_rollover_pending", {})
+        if not isinstance(previous_rollovers, dict):
+            previous_rollovers = {}
+        current_period = now.date().isoformat()
+        pending_rollovers = {
+            key: period
+            for key, period in previous_rollovers.items()
+            if period == current_period
+        }
+        drops: dict[str, int] = {}
+        for key in (
+            "eday",
+            "eweek",
+            "thismonthetotle",
+            "eyear",
+            "etotal",
+            "eChargeDay",
+            "eDischargeDay",
+            "echarge_total",
+            "edischarge_total",
+            *_SMART_METER_COUNTER_KEYS,
+        ):
+            value = counters.get(key)
+            if value is None:
+                continue
+            old_value = previous.get(key)
+            if key in _LIFETIME_COUNTER_KEYS and value <= 0 and old_value is None:
+                del counters[key]
+                continue
+
+            period = counter_periods.get(key)
+            rollover_pending = (
+                period is not None and pending_rollovers.get(key) == period
+            )
+            rollover_started = (
+                not rollover_pending
+                and device_type == "SMART_METER"
+                and key in _SMART_METER_DAILY_COUNTER_KEYS
+                and period is not None
+                and previous_periods.get(key)
+                == (now.date() - timedelta(days=1)).isoformat()
+                and isinstance(old_value, (int, float))
+                and old_value >= 1.0
+            )
+            if rollover_started:
+                pending_rollovers[key] = period
+                rollover_pending = True
+
+            if (
+                rollover_pending
+                and isinstance(old_value, (int, float))
+                and old_value >= 1.0
+                and value >= old_value * 0.95
+            ):
+                pending_rollovers[key] = period
+                counters[key] = old_value
+                counter_periods.pop(key, None)
+                continue
+
+            same_period = (
+                key not in counter_periods
+                or previous_periods.get(key) == counter_periods.get(key)
+                or rollover_pending
+            )
+            if (
+                same_period
+                and isinstance(old_value, (int, float))
+                and old_value > 0
+                and (value <= 0 or value < old_value)
+            ):
+                if key in _SMART_METER_COUNTER_KEYS:
+                    drop_count = (
+                        1 if rollover_started else int(previous_drops.get(key, 0)) + 1
+                    )
+                    if drop_count >= _SMART_METER_DROP_ACCEPT_POLLS:
+                        _LOGGER.info(
+                            "Accepting SEMS+ %s counter drop for %s after %s polls",
+                            key,
+                            redact_value(serial_number),
+                            drop_count,
+                        )
+                        pending_rollovers.pop(key, None)
+                        continue
+                    drops[key] = drop_count
+                    _LOGGER.debug(
+                        "Holding SEMS+ %s counter for %s",
+                        key,
+                        redact_value(serial_number),
+                    )
+                    counters[key] = old_value
+                    if rollover_pending:
+                        counter_periods.pop(key, None)
+                    continue
+
+                _LOGGER.warning(
+                    "Ignoring an invalid SEMS+ %s counter for %s",
+                    key,
+                    redact_value(serial_number),
+                )
+                counters[key] = old_value
+
+        for key, value in previous.items():
+            if not key.startswith("_") and key not in counters:
+                if key in _SMART_METER_DAILY_COUNTER_KEYS:
+                    continue
+                counters[key] = value
+
+        cache_payload = None
+        if counters:
+            cache_payload = {
+                **previous,
+                **counters,
+                "_periods": {**previous_periods, **counter_periods},
+                "_drops": drops,
+                "_rollover_pending": pending_rollovers,
+            }
+        return _CounterReconciliationResult(counters, cache_payload)
+
+
 _WEB_STATION_FLOW_ENDPOINT = ApiEndpoint("/sems-plant/api/stations/flow", "web")
 _WEB_STATION_LIST_ENDPOINT = ApiEndpoint("/sems-plant/api/portal/stations/page", "web")
 _WEB_STATION_STATISTICS_ENDPOINT = ApiEndpoint(
@@ -1301,6 +1582,23 @@ class SemsApi:
         """Write one response-cache entry safely across executor threads."""
         with self._web_cache_lock:
             self._web_cache[key] = value
+
+    def _get_cached_public_counters(
+        self,
+        cache_key: str,
+        device_type: str,
+    ) -> dict[str, Any] | None:
+        """Return normalized public counters from cache for a failed refresh."""
+        cached = self._get_web_cache_entry(cache_key)
+        if not cached or not isinstance(cached[1], dict):
+            return None
+        public = {
+            key: value for key, value in cached[1].items() if not key.startswith("_")
+        }
+        if device_type == "SMART_METER":
+            for key in _SMART_METER_DAILY_COUNTER_KEYS:
+                public.pop(key, None)
+        return public or None
 
     def _prune_web_cache(self) -> None:
         """Drop cache entries that have not been refreshed for a long time."""
@@ -2533,7 +2831,7 @@ class SemsApi:
                     telemetry[target] = value * multiplier
         return telemetry
 
-    def _fetch_web_telecounting_groups(  # noqa: C901, PLR0912
+    def _fetch_web_telecounting_groups(  # noqa: C901
         self,
         powerStationId: str,
         serialNumber: str,
@@ -2566,45 +2864,16 @@ class SemsApi:
         now = time.monotonic()
         local_now = dt_util.now()
         today = local_now.date().isoformat()
-        cached_groups: list[dict[str, Any]] | None = None
-        slow_group_times: dict[str, float] = {}
-        if (
-            cached is not None
-            and isinstance(cached[1], dict)
-            and cached[1].get("date") == today
-            and isinstance(cached[1].get("groups"), list)
-        ):
-            cached_groups = cached[1]["groups"]
-            raw_group_times = cached[1].get("group_times")
-            if isinstance(raw_group_times, dict):
-                slow_group_times = {
-                    group: timestamp
-                    for group, timestamp in raw_group_times.items()
-                    if group in _WEB_TELECOUNTING_SLOW_GROUPS
-                    and isinstance(timestamp, (int, float))
-                }
-        stale_slow_group: str | None = None
-        if not _in_midnight_rollover(local_now):
-            stale_slow_group = next(
-                (
-                    group
-                    for group in _WEB_TELECOUNTING_SLOW_GROUPS
-                    if group not in slow_group_times
-                    or now - slow_group_times[group]
-                    >= _WEB_TELECOUNTING_SLOW_GROUPS_TTL_SECONDS
-                ),
-                None,
-            )
+        slow_cache = _SlowTelecountingCacheState.load(
+            cached[1] if cached is not None else None,
+            today,
+        )
+        stale_slow_group = slow_cache.stale_group(now, local_now)
         groups = list(_WEB_TELECOUNTING_FAST_GROUPS)
         if stale_slow_group is not None:
             groups.append(stale_slow_group)
 
         merged: list[dict[str, Any]] = []
-        slow_groups = (
-            [group for group in cached_groups if isinstance(group, dict)]
-            if cached_groups is not None
-            else []
-        )
         slow_group_received = False
         last_error: Exception | None = None
         succeeded = 0
@@ -2631,15 +2900,11 @@ class SemsApi:
                 if group in _WEB_TELECOUNTING_SLOW_GROUPS:
                     if any(item.get("code") == group for item in group_items):
                         slow_group_received = True
-                        slow_groups = [
-                            item for item in slow_groups if item.get("code") != group
-                        ]
-                        slow_groups.extend(
-                            item
-                            for item in group_items
-                            if item.get("code") != _WEB_TELECOUNTING_REAL_GROUP
+                        slow_cache = slow_cache.merge_group(
+                            group,
+                            group_items,
+                            now,
                         )
-                        slow_group_times[group] = now
 
         if succeeded == 0:
             if last_error is not None:
@@ -2649,7 +2914,7 @@ class SemsApi:
         if (
             stale_slow_group is not None
             and not slow_group_received
-            and not slow_groups
+            and not slow_cache.groups
             and last_error is not None
         ):
             raise last_error
@@ -2657,25 +2922,14 @@ class SemsApi:
         if slow_group_received and not _in_midnight_rollover(local_now):
             self._set_web_cache_entry(
                 cache_key,
-                (
-                    now,
-                    {
-                        "date": today,
-                        "groups": [
-                            item
-                            for item in slow_groups
-                            if item.get("code") != _WEB_TELECOUNTING_REAL_GROUP
-                        ],
-                        "group_times": slow_group_times,
-                    },
-                ),
+                (now, slow_cache.payload()),
             )
-        if not _in_midnight_rollover(local_now) and slow_groups:
+        if not _in_midnight_rollover(local_now) and slow_cache.groups:
             # Cached groups go first so freshly fetched factors take precedence.
-            merged = [*slow_groups, *merged]
+            merged = [*slow_cache.groups, *merged]
         return merged
 
-    def getWebInverterTelecounting(  # noqa: C901, PLR0912
+    def getWebInverterTelecounting(  # noqa: C901
         self,
         powerStationId: str,
         serialNumber: str,
@@ -2695,32 +2949,12 @@ class SemsApi:
                 "getWebInverterTelecounting API call",
             )
         except OutOfRetries, SemsRateLimitedError:
-            cached = self._get_web_cache_entry(cache_key)
-            if cached and isinstance(cached[1], dict):
-                previous = {
-                    key: value
-                    for key, value in cached[1].items()
-                    if not key.startswith("_")
-                }
-                if device_type == "SMART_METER":
-                    for key in _SMART_METER_DAILY_COUNTER_KEYS:
-                        previous.pop(key, None)
-                if previous:
-                    return previous
+            if previous := self._get_cached_public_counters(cache_key, device_type):
+                return previous
             raise
         if result is None:
-            cached = self._get_web_cache_entry(cache_key)
-            if cached and isinstance(cached[1], dict):
-                previous = {
-                    key: value
-                    for key, value in cached[1].items()
-                    if not key.startswith("_")
-                }
-                if device_type == "SMART_METER":
-                    for key in _SMART_METER_DAILY_COUNTER_KEYS:
-                        previous.pop(key, None)
-                if previous:
-                    return previous
+            if previous := self._get_cached_public_counters(cache_key, device_type):
+                return previous
             raise OutOfRetries("SEMS+ counter request failed")
         factors = self._flatten_web_factors(
             result if isinstance(result, list) else None
@@ -2746,180 +2980,23 @@ class SemsApi:
                     counters[key] = value
         cached = self._get_web_cache_entry(cache_key)
         previous = cached[1] if cached and isinstance(cached[1], dict) else {}
-        previous_periods = previous.get("_periods", {})
-        if not isinstance(previous_periods, dict):
-            previous_periods = {}
         now = dt_util.now()
-        # Around midnight SEMS can report the previous day's counters for
-        # several minutes after the reset (#94). Don't publish or cache them
-        # before the portal has settled.
-        # 23:58-00:20 is the window users in #94 have relied on for years.
-        if _in_midnight_rollover(now):
-            _LOGGER.debug(
-                "Keeping SEMS+ counters for %s during the midnight rollover",
-                redact_value(serialNumber),
-            )
-            if previous:
-                retained = {
-                    key: value
-                    for key, value in previous.items()
-                    if not key.startswith("_")
-                }
-                missing_daily_keys = {
-                    "eday",
-                    "eChargeDay",
-                    "eDischargeDay",
-                    *_SMART_METER_DAILY_COUNTER_KEYS,
-                }
-                for key in missing_daily_keys:
-                    if key not in counters:
-                        retained.pop(key, None)
-                return retained
-            return {}
-        counter_periods = {
-            "eday": now.date().isoformat(),
-            "eweek": f"{now.isocalendar().year}-W{now.isocalendar().week}",
-            "thismonthetotle": f"{now.year}-{now.month}",
-            "eyear": str(now.year),
-            "eChargeDay": now.date().isoformat(),
-            "eDischargeDay": now.date().isoformat(),
-        }
-        for prefix in _SMART_METER_COUNTER_PREFIXES:
-            counter_periods.update(
-                {
-                    f"{prefix}Today": counter_periods["eday"],
-                    f"{prefix}Week": counter_periods["eweek"],
-                    f"{prefix}Month": counter_periods["thismonthetotle"],
-                    f"{prefix}Year": counter_periods["eyear"],
-                }
-            )
-        counter_periods = {
-            key: period for key, period in counter_periods.items() if key in counters
-        }
-        previous_drops = previous.get("_drops", {})
-        if not isinstance(previous_drops, dict):
-            previous_drops = {}
-        previous_rollovers = previous.get("_rollover_pending", {})
-        if not isinstance(previous_rollovers, dict):
-            previous_rollovers = {}
-        current_period = now.date().isoformat()
-        pending_rollovers = {
-            key: period
-            for key, period in previous_rollovers.items()
-            if period == current_period
-        }
-        drops: dict[str, int] = {}
-        for key in (
-            "eday",
-            "eweek",
-            "thismonthetotle",
-            "eyear",
-            "etotal",
-            "eChargeDay",
-            "eDischargeDay",
-            "echarge_total",
-            "edischarge_total",
-            *_SMART_METER_COUNTER_KEYS,
-        ):
-            value = counters.get(key)
-            if value is None:
-                continue
-            old_value = previous.get(key)
-            if key in _LIFETIME_COUNTER_KEYS and value <= 0 and old_value is None:
-                # Lifetime totals of a commissioned inverter are never 0.
-                # Without a cached value (after a restart) publish nothing.
-                del counters[key]
-                continue
-            period = counter_periods.get(key)
-            rollover_pending = (
-                period is not None and pending_rollovers.get(key) == period
-            )
-            rollover_started = (
-                not rollover_pending
-                and device_type == "SMART_METER"
-                and key in _SMART_METER_DAILY_COUNTER_KEYS
-                and period is not None
-                and previous_periods.get(key)
-                == (now.date() - timedelta(days=1)).isoformat()
-                and isinstance(old_value, (int, float))
-                and old_value >= 1.0
-            )
-            if rollover_started:
-                pending_rollovers[key] = period
-                rollover_pending = True
-            if (
-                rollover_pending
-                and isinstance(old_value, (int, float))
-                and old_value >= 1.0
-                and value >= old_value * 0.95
-            ):
-                pending_rollovers[key] = period
-                counters[key] = old_value
-                counter_periods.pop(key, None)
-                continue
-            same_period = (
-                key not in counter_periods
-                or previous_periods.get(key) == counter_periods.get(key)
-                or rollover_pending
-            )
-            if (
-                same_period
-                and isinstance(old_value, (int, float))
-                and old_value > 0
-                and (value <= 0 or value < old_value)
-            ):
-                if key in _SMART_METER_COUNTER_KEYS:
-                    # SEMS+ sometimes returns 0 for a single poll (#295). Hold
-                    # the previous value, but accept a drop that persists, so
-                    # a late or genuine reset is not held for the whole period.
-                    drop_count = (
-                        1 if rollover_started else int(previous_drops.get(key, 0)) + 1
-                    )
-                    if drop_count >= _SMART_METER_DROP_ACCEPT_POLLS:
-                        _LOGGER.info(
-                            "Accepting SEMS+ %s counter drop for %s after %s polls",
-                            key,
-                            redact_value(serialNumber),
-                            drop_count,
-                        )
-                        pending_rollovers.pop(key, None)
-                        continue
-                    drops[key] = drop_count
-                    _LOGGER.debug(
-                        "Holding SEMS+ %s counter for %s",
-                        key,
-                        redact_value(serialNumber),
-                    )
-                    counters[key] = old_value
-                    if rollover_pending:
-                        counter_periods.pop(key, None)
-                    continue
-                _LOGGER.warning(
-                    "Ignoring an invalid SEMS+ %s counter for %s",
-                    key,
-                    redact_value(serialNumber),
-                )
-                counters[key] = old_value
-        for key, value in previous.items():
-            if not key.startswith("_") and key not in counters:
-                if key in _SMART_METER_DAILY_COUNTER_KEYS:
-                    continue
-                counters[key] = value
-        if counters:
+        reconciliation = _CounterStateReconciler.reconcile(
+            device_type=device_type,
+            serial_number=serialNumber,
+            now=now,
+            counters=counters,
+            previous=previous,
+        )
+        if reconciliation.cache_payload is not None:
             self._set_web_cache_entry(
                 cache_key,
                 (
                     time.monotonic(),
-                    {
-                        **previous,
-                        **counters,
-                        "_periods": {**previous_periods, **counter_periods},
-                        "_drops": drops,
-                        "_rollover_pending": pending_rollovers,
-                    },
+                    reconciliation.cache_payload,
                 ),
             )
-        return counters
+        return reconciliation.published
 
     def getEnergyStorageIntegratedCabinets(
         self,
