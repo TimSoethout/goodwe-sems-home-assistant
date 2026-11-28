@@ -1,5 +1,6 @@
 """Device helpers for the SEMS integration."""
 
+from collections.abc import Mapping
 from typing import Any
 
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -35,7 +36,7 @@ _NON_INVERTER_DEVICE_LABELS = {
 _SERIAL_SUFFIX_LENGTH = 4
 
 
-def is_inverter(inverter_data: dict[str, Any]) -> bool:
+def is_inverter(inverter_data: Mapping[str, Any]) -> bool:
     """Return whether the device is an inverter that accepts inverter commands.
 
     Data without a SEMS+ ``deviceType`` comes from the inverter list and is
@@ -45,7 +46,7 @@ def is_inverter(inverter_data: dict[str, Any]) -> bool:
     return device_type is None or device_type in _INVERTER_DEVICE_TYPES
 
 
-def _device_name(serial_number: str, inverter_data: dict[str, Any]) -> str:
+def _device_name(serial_number: str, inverter_data: Mapping[str, Any]) -> str:
     name = str(inverter_data.get("name") or serial_number)
     label = _NON_INVERTER_DEVICE_LABELS.get(str(inverter_data.get("deviceType")))
     if label is None:
@@ -60,7 +61,7 @@ def _device_name(serial_number: str, inverter_data: dict[str, Any]) -> str:
 
 
 def device_info_for_inverter(
-    serial_number: str, inverter_data: dict[str, Any]
+    serial_number: str, inverter_data: Mapping[str, Any]
 ) -> DeviceInfo:
     """Build device info for an inverter.
 

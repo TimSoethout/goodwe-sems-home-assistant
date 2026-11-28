@@ -11,6 +11,13 @@ from homeassistant.core import HomeAssistant
 
 from . import SemsConfigEntry
 from .const import CONF_STATION_ID
+from .models import (
+    BatteryRecord,
+    EvChargerRecord,
+    HomeKitRecord,
+    ImmediateChargingState,
+    InverterRecord,
+)
 
 TO_REDACT = {
     CONF_PASSWORD,
@@ -61,13 +68,83 @@ def _replace_serials(value: Any, placeholders: dict[str, str]) -> Any:
     return value
 
 
+def _runtime_data_for_diagnostics(coordinator_data: Any) -> dict[str, Any]:
+    """Convert runtime dataclass records back to diagnostic payload shapes."""
+    data = asdict(coordinator_data)
+
+    inverters = getattr(coordinator_data, "inverters", {})
+    data["inverters"] = {
+        serial_number: (
+            dict(record.payload)
+            if isinstance(record, InverterRecord)
+            else dict(record)
+            if isinstance(record, dict)
+            else {}
+        )
+        for serial_number, record in inverters.items()
+    }
+
+    batteries = getattr(coordinator_data, "batteries", None)
+    if batteries is not None:
+        data["batteries"] = {
+            serial_number: {
+                cabinet_id: (
+                    {
+                        "name": record.name,
+                        "functions": {
+                            name: {"address": function.address, "id": function.id}
+                            for name, function in record.functions.items()
+                        },
+                    }
+                    if isinstance(record, BatteryRecord)
+                    else dict(record)
+                )
+                for cabinet_id, record in cabinets.items()
+            }
+            for serial_number, cabinets in batteries.items()
+        }
+
+    immediate = getattr(coordinator_data, "immediate_charging", None)
+    if immediate is not None:
+        data["immediate_charging"] = {
+            serial_number: (
+                dict(record.payload)
+                if isinstance(record, ImmediateChargingState)
+                else dict(record)
+            )
+            for serial_number, record in immediate.items()
+        }
+
+    homekit = getattr(coordinator_data, "homekit", None)
+    data["homekit"] = (
+        dict(homekit.payload) if isinstance(homekit, HomeKitRecord) else homekit
+    )
+
+    ev_chargers = getattr(coordinator_data, "ev_chargers", None)
+    if ev_chargers is not None:
+        data["ev_chargers"] = {
+            serial_number: (
+                dict(record.payload)
+                if isinstance(record, EvChargerRecord)
+                else dict(record)
+            )
+            for serial_number, record in ev_chargers.items()
+        }
+
+    return data
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: SemsConfigEntry
 ) -> dict[str, Any]:
     """Return redacted diagnostics for a config entry."""
     del hass
     coordinator = entry.runtime_data.coordinator
-    data = asdict(coordinator.data) if coordinator.data is not None else {}
+    data = (
+        _runtime_data_for_diagnostics(coordinator.data)
+        if coordinator.data is not None
+        else {}
+    )
 
     serials: set[str] = set(data.get("inverters") or {})
     _collect_serials(data, serials)

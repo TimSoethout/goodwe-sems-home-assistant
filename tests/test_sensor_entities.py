@@ -35,6 +35,7 @@ from custom_components.sems.sensor import (
     _data_source_for_value_path,
     _percentage_handler,
     convert_status_to_label,
+    get_homekit_sn,
     get_value_from_path,
     sensor_options_for_data,
 )
@@ -142,6 +143,11 @@ def test_sensor_value_handlers_cover_missing_and_invalid_values() -> None:
     assert load_status_handler("", data.homekit) is None
     assert load_status_handler(5, {}) == 5
     assert battery_handler(5, data.homekit) == 5
+    assert load_status_handler(5, {"gridStatus": "-1"}) == -5
+    assert battery_handler(5, {GOODWE_SPELLING.batteryStatus: "-1"}) == -5
+    assert load_status_handler(5, object()) == 5
+    assert get_homekit_sn({"sn": "METER2"}) == "METER2"
+    assert get_homekit_sn({"sn": 123}) is None
 
 
 def test_sensor_options_skip_missing_chart_series() -> None:

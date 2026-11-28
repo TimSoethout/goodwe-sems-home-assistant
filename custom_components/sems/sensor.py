@@ -6,7 +6,7 @@ https://github.com/TimSoethout/goodwe-sems-home-assistant
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -47,7 +47,7 @@ from .const import (
 )
 from .device import device_info_for_homekit, device_info_for_inverter
 from .ev_charger import async_add_coordinator_entities, ev_charger_sensors
-from .models import SemsData
+from .models import HomeKitRecord, SemsData
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -105,7 +105,7 @@ def _has_no_data_source(data: SemsData, sensor: SemsSensorDescription) -> bool:
     return (
         len(path) == 2
         and path[-1] in _FIELDS_WITHOUT_SEMS_PLUS_SOURCE
-        and get_value_from_path(data.inverters, path) is None
+        and data.value_at(path) is None
     )
 
 
@@ -134,7 +134,7 @@ def convert_status_to_label(status: Any) -> str:
     return STATUS_LABELS.get(int(status), "Unknown")
 
 
-def _percentage_handler(value: Any, _data: dict[str, Any]) -> Any:
+def _percentage_handler(value: Any, _data: SemsData | Mapping[str, Any]) -> Any:
     """Convert a 0-1 ratio to a percentage."""
     from decimal import InvalidOperation
 
@@ -155,7 +155,10 @@ class SemsSensorDescription(SensorEntityDescription):
     value_path: SemsValuePath
     empty_value: Any = None
     data_type_converter: Callable[[Any], Any] = Decimal
-    custom_value_handler: Callable[[Any, dict[str, Any]], Any] | None = None
+    custom_value_handler: Callable[[Any, SemsData | Mapping[str, Any]], Any] | None = (
+        None
+    )
+    value_getter: Callable[[SemsData], Any] | None = None
     disable_when_empty: bool = True
     entity_cls: type[Any] | None = None
 
@@ -170,13 +173,19 @@ def sems_sensor_description(
     state_class: SensorStateClass | None = None,
     empty_value: Any = None,
     data_type_converter: Callable[[Any], Any] = Decimal,
-    custom_value_handler: Callable[[Any, dict[str, Any]], Any] | None = None,
+    custom_value_handler: Callable[[Any, SemsData | Mapping[str, Any]], Any]
+    | None = None,
     entity_registry_enabled_default: bool = True,
     disable_when_empty: bool = True,
     *,
     entity_cls: type[Any],
 ) -> SemsSensorDescription:
     """Build a typed SEMS sensor description."""
+    path = list(value_path)
+
+    def value_getter(data: SemsData) -> Any:
+        return data.value_at(path)
+
     return SemsSensorDescription(
         key=unique_id,
         name=name,
@@ -190,6 +199,7 @@ def sems_sensor_description(
         empty_value=empty_value,
         data_type_converter=data_type_converter,
         custom_value_handler=custom_value_handler,
+        value_getter=value_getter,
         disable_when_empty=disable_when_empty,
         entity_cls=entity_cls,
     )
@@ -249,11 +259,15 @@ def sems_legacy_powerflow_sensor_description(
     )
 
 
-def get_homekit_sn(homekit_data: dict[str, Any] | None) -> str | None:
+def get_homekit_sn(
+    homekit_data: HomeKitRecord | dict[str, Any] | None,
+) -> str | None:
     """Return the HomeKit serial number from coordinator data, if available."""
 
     if homekit_data is None:
         return None
+    if isinstance(homekit_data, HomeKitRecord):
+        return homekit_data.serial_number
     value = homekit_data.get("sn")
     return value if isinstance(value, str) else None
 
@@ -488,9 +502,7 @@ def sensor_options_for_data(  # noqa: C901
                 SensorStateClass.MEASUREMENT,
             ),
         ]
-        battery_count = get_value_from_path(
-            data.inverters, [*path_to_inverter, "battery_count"]
-        )
+        battery_count = data.value_at([*path_to_inverter, "battery_count"])
         if isinstance(battery_count, int):
             for idx in range(battery_count):
                 path_to_battery: SemsValuePath = [
@@ -573,10 +585,7 @@ def sensor_options_for_data(  # noqa: C901
                     ),
                 ]
         # Per-inverter meter and energy data (hybrid/storage inverters)
-        if (
-            get_value_from_path(data.inverters, [*path_to_inverter, "pmeter"])
-            is not None
-        ):
+        if data.value_at([*path_to_inverter, "pmeter"]) is not None:
             sensors.append(
                 sems_inverter_sensor_description(
                     device_info,
@@ -588,10 +597,7 @@ def sensor_options_for_data(  # noqa: C901
                     SensorStateClass.MEASUREMENT,
                 ),
             )
-        if (
-            get_value_from_path(data.inverters, [*path_to_inverter, "eChargeDay"])
-            is not None
-        ):
+        if data.value_at([*path_to_inverter, "eChargeDay"]) is not None:
             sensors.append(
                 sems_inverter_sensor_description(
                     device_info,
@@ -603,10 +609,7 @@ def sensor_options_for_data(  # noqa: C901
                     SensorStateClass.TOTAL_INCREASING,
                 ),
             )
-        if (
-            get_value_from_path(data.inverters, [*path_to_inverter, "eDischargeDay"])
-            is not None
-        ):
+        if data.value_at([*path_to_inverter, "eDischargeDay"]) is not None:
             sensors.append(
                 sems_inverter_sensor_description(
                     device_info,
@@ -633,16 +636,35 @@ def sensor_options_for_data(  # noqa: C901
 
         def status_value_handler(
             status_path: SemsValuePath,
-        ) -> Callable[[Any, dict[str, Any]], Any]:
+        ) -> Callable[[Any, SemsData | Mapping[str, Any]], Any]:
             """Return a handler that applies a sign depending on grid status."""
 
-            def value_status_handler(value: Any, data: dict[str, Any]) -> Any:
+            def value_status_handler(
+                value: Any, data: SemsData | Mapping[str, Any]
+            ) -> Any:
                 """Apply the grid status sign to the given value."""
                 if value is None or value == "":
                     return None
-                if data.get("isSemsPlusFlow") and status_path == ["gridStatus"]:
+                homekit = data.homekit if isinstance(data, SemsData) else data
+                if not isinstance(homekit, Mapping):
                     return value
-                grid_status = get_value_from_path(data, status_path)
+                is_sems_plus_flow = (
+                    homekit.is_sems_plus_flow
+                    if isinstance(homekit, HomeKitRecord)
+                    else bool(homekit.get("isSemsPlusFlow"))
+                )
+                if is_sems_plus_flow and status_path == ["gridStatus"]:
+                    return value
+                status_field = (
+                    str(status_path[0])
+                    if status_path and isinstance(status_path[0], str)
+                    else ""
+                )
+                grid_status = (
+                    homekit.value(status_field)
+                    if isinstance(homekit, HomeKitRecord)
+                    else homekit.get(status_field)
+                )
                 if grid_status is None:
                     return value
                 try:
@@ -1051,6 +1073,7 @@ class SemsSensor(CoordinatorEntity[SemsCoordinator], SensorEntity):
         super().__init__(coordinator)
         self.entity_description = description
         self._value_path = description.value_path
+        self._value_getter = description.value_getter
         self._data_source = _data_source_for_value_path(description.value_path)
         self._data_type_converter = description.data_type_converter
         self._empty_value = description.empty_value
@@ -1102,13 +1125,9 @@ class SemsSensor(CoordinatorEntity[SemsCoordinator], SensorEntity):
 
     def _get_native_value_from_coordinator(self) -> Any:
         """Get the raw value from coordinator data."""
+        return self.coordinator.data.value_at(self._value_path)
 
-        data = self._get_data_dict()
-        if data is None:
-            return None
-        return get_value_from_path(data, self._value_path)
-
-    def _get_data_dict(self) -> dict[str, Any] | None:
+    def _get_data_dict(self) -> Mapping[str, Any] | None:
         """Return the dict to read values from."""
 
         return self.coordinator.data.inverters
@@ -1137,10 +1156,7 @@ class SemsSensor(CoordinatorEntity[SemsCoordinator], SensorEntity):
             return None
 
         if self._custom_value_handler is not None:
-            data = self._get_data_dict()
-            if data is None:
-                return None
-            return self._custom_value_handler(value, data)
+            return self._custom_value_handler(value, self.coordinator.data)
 
         try:
             return self._data_type_converter(value)
@@ -1151,7 +1167,7 @@ class SemsSensor(CoordinatorEntity[SemsCoordinator], SensorEntity):
 class SemsInverterSensor(SemsSensor):
     """Sensor that reads from inverter data."""
 
-    def _get_data_dict(self) -> dict[str, Any] | None:
+    def _get_data_dict(self) -> Mapping[str, Any] | None:
         """Return inverter dict."""
 
         return self.coordinator.data.inverters
@@ -1167,14 +1183,11 @@ class SemsInverterSensor(SemsSensor):
             battery_index = self._value_path[2]
             if not isinstance(battery_index, int):
                 return False
-            batteries = get_value_from_path(
-                self.coordinator.data.inverters,
-                [inverter_sn, "more_batterys"],
-            )
-            if not isinstance(batteries, list) or battery_index >= len(batteries):
+            inverter = self.coordinator.data.inverter(inverter_sn)
+            if inverter is None:
                 return True
-            battery = batteries[battery_index]
-            return isinstance(battery, dict) and not (battery.keys() - {"sn"})
+            battery = inverter.battery(battery_index)
+            return battery is None or not (battery.keys() - {"sn"})
         failed_sources = self.coordinator.data.unavailable_inverter_sources.get(
             inverter_sn, set()
         )
@@ -1211,7 +1224,7 @@ class SemsInverterSensor(SemsSensor):
         if not isinstance(inverter_sn, str):
             return None
 
-        inverter_data = self.coordinator.data.inverters.get(inverter_sn)
+        inverter_data = self.coordinator.data.inverter(inverter_sn)
         if inverter_data is None:
             return None
 
@@ -1236,7 +1249,7 @@ class SemsInverterSensor(SemsSensor):
 class SemsHomekitSensor(SemsSensor):
     """Sensor that reads from HomeKit/powerflow data."""
 
-    def _get_data_dict(self) -> dict[str, Any] | None:
+    def _get_data_dict(self) -> Mapping[str, Any] | None:
         """Return HomeKit dict."""
 
         return self.coordinator.data.homekit
