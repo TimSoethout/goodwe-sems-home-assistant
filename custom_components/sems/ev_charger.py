@@ -36,6 +36,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import SemsCoordinator
 from .const import DOMAIN, parse_float, redact_sensitive_text
+from .models import EvChargerRecord
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -101,15 +102,27 @@ _UNIT_MAP: dict[str, tuple[SensorDeviceClass | None, str, SensorStateClass]] = {
 
 
 def device_info_for_ev_charger(
-    serial_number: str, charger: dict[str, Any]
+    serial_number: str, charger: EvChargerRecord | dict[str, Any]
 ) -> DeviceInfo:
     """Build device info for an EV charger."""
-    model = (charger.get("mode_info") or {}).get("productModel") or charger.get(
-        "subtype"
+    mode_info = (
+        charger.mode_info
+        if isinstance(charger, EvChargerRecord)
+        else (charger.get("mode_info") or {})
+    )
+    model = mode_info.get("productModel") or (
+        charger.subtype
+        if isinstance(charger, EvChargerRecord)
+        else charger.get("subtype")
+    )
+    name = (
+        charger.name
+        if isinstance(charger, EvChargerRecord)
+        else (charger.get("name") or serial_number)
     )
     return DeviceInfo(
         identifiers={(DOMAIN, serial_number)},
-        name=f"EV Charger {charger.get('name') or serial_number}",
+        name=f"EV Charger {name}",
         manufacturer="GoodWe",
         model=model or "EV Charger",
         serial_number=serial_number,
@@ -144,8 +157,13 @@ class _EvChargerEntity(CoordinatorEntity[SemsCoordinator]):
         )
 
     @property
-    def _charger(self) -> dict[str, Any]:
-        return (self.coordinator.data.ev_chargers or {}).get(self.serial_number, {})
+    def _charger(self) -> EvChargerRecord:
+        raw = (self.coordinator.data.ev_chargers or {}).get(self.serial_number)
+        if isinstance(raw, EvChargerRecord):
+            return raw
+        if isinstance(raw, dict):
+            return EvChargerRecord.from_payload(self.serial_number, raw)
+        return EvChargerRecord(self.serial_number)
 
     @property
     def available(self) -> bool:
@@ -154,13 +172,16 @@ class _EvChargerEntity(CoordinatorEntity[SemsCoordinator]):
         return (
             super().available
             and bool(charger)
-            and not set(self._sources) & charger.get("unavailable_sources", set())
+            and not set(self._sources) & charger.unavailable_sources
         )
 
     @property
     def _work_status(self) -> int | None:
+        value = self._charger.charge_log.get("workStu")
+        if value is None:
+            return None
         try:
-            return int(self._charger.get("charge_log", {}).get("workStu"))
+            return int(value)
         except TypeError, ValueError:
             return None
 
@@ -169,7 +190,12 @@ class _EvChargerEntity(CoordinatorEntity[SemsCoordinator]):
         # The current mode is reported by ev-charger/detail; fall back to the
         # mode settings response for older data.
         for source in ("detail", "mode_info"):
-            value = self._charger.get(source, {}).get("chargeMode")
+            source_payload = (
+                self._charger.detail if source == "detail" else self._charger.mode_info
+            )
+            value = source_payload.get("chargeMode")
+            if value is None:
+                continue
             try:
                 return int(value)
             except TypeError, ValueError:
@@ -177,8 +203,7 @@ class _EvChargerEntity(CoordinatorEntity[SemsCoordinator]):
         return None
 
     async def _async_command(self, method: Any, *args: Any) -> None:
-        mode_info = self._charger.get("mode_info", {})
-        product_model = mode_info.get("productModel")
+        product_model = self._charger.mode_info.get("productModel")
         if not product_model:
             raise HomeAssistantError(
                 f"Unable to control {redact_sensitive_text(self.entity_id or 'EV charger')}: charger model is unknown"
@@ -213,7 +238,7 @@ class EvChargerStatusSensor(_EvChargerEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        charge_log = self._charger.get("charge_log", {})
+        charge_log = self._charger.charge_log
         attributes = {
             "work_status_code": charge_log.get("workStu"),
             "plug_status_code": charge_log.get("status"),
@@ -242,7 +267,7 @@ class EvChargerPlugSensor(_EvChargerEntity, SensorEntity):
 
     @property
     def native_value(self) -> str | None:
-        status = self._charger.get("charge_log", {}).get("status")
+        status = self._charger.charge_log.get("status")
         if status is None:
             return None
         try:
@@ -265,7 +290,7 @@ class EvChargerPowerSensor(_EvChargerEntity, SensorEntity):
 
     @property
     def native_value(self) -> float | None:
-        return self._charger.get("charging_power")
+        return parse_float(self._charger.charging_power)
 
 
 # Last session values (`chargeLog`): field -> (translation key, unit, class, state).
@@ -332,7 +357,7 @@ class EvChargerSessionSensor(_EvChargerEntity, SensorEntity):
 
     @property
     def native_value(self) -> float | None:
-        value = self._charger.get("charge_log", {}).get(self._field)
+        value = self._charger.charge_log.get(self._field)
         return parse_float(value)
 
 
@@ -363,7 +388,7 @@ class EvChargerFactorSensor(_EvChargerEntity, SensorEntity):
 
     @property
     def native_value(self) -> float | None:
-        factor = self._charger.get("factors", {}).get(self._code)
+        factor = self._charger.factors.get(self._code)
         return factor.get("value") if factor else None
 
 
@@ -414,7 +439,7 @@ class EvChargeModeSelect(_EvChargerEntity, SelectEntity):
         await self._async_command(
             self.coordinator.sems_api.setEvChargeMode,
             mode,
-            self._charger.get("detail", {}),
+            self._charger.detail,
         )
 
 
@@ -478,7 +503,7 @@ class EvChargerConfigSwitch(_EvChargerEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
-        value = self._charger.get("detail", {}).get(self._field)
+        value = self._charger.detail.get(self._field)
         return None if value is None else bool(value)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -519,15 +544,16 @@ class EvChargerConfigNumber(_EvChargerEntity, NumberEntity):
 
     def _range(self, range_key: str | None, unit: str) -> tuple[float, float]:
         """Return the allowed range like the Web UI does."""
-        mode_info = self._charger.get("mode_info", {})
-        rated = parse_float(mode_info.get("ratedPower")) or 0.0
+        rated = parse_float(self._charger.mode_info.get("ratedPower")) or 0.0
         if not rated:
             rated = 22.0
         if range_key is None:
             # Output power: 1.4 kW minimum for single-phase 7 kW chargers,
             # 4.2 kW for three-phase 11/22 kW ones.
             return (1.4 if rated == 7 else 4.2 if rated in (11, 22) else 0.0), rated
-        ranges = (mode_info.get("controlItemRanges") or {}).get(range_key) or {}
+        ranges = (self._charger.mode_info.get("controlItemRanges") or {}).get(
+            range_key
+        ) or {}
         default_max = 63.0 if unit == UnitOfElectricCurrent.AMPERE else max(rated, 22.0)
         min_value = parse_float(ranges.get("min")) or 0.0
         max_value = parse_float(ranges.get("max")) or default_max
@@ -535,7 +561,7 @@ class EvChargerConfigNumber(_EvChargerEntity, NumberEntity):
 
     @property
     def native_value(self) -> float | None:
-        value = self._charger.get("detail", {}).get(self._field)
+        value = self._charger.detail.get(self._field)
         return parse_float(value)
 
     async def async_set_native_value(self, value: float) -> None:

@@ -11,7 +11,10 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.sems import SemsData
 from custom_components.sems.const import CONF_STATION_ID, DOMAIN
-from custom_components.sems.diagnostics import async_get_config_entry_diagnostics
+from custom_components.sems.diagnostics import (
+    _runtime_data_for_diagnostics,
+    async_get_config_entry_diagnostics,
+)
 
 from .test_sensor_entities import (
     MOCK_GET_DATA_RESULT_MINIMAL,
@@ -83,3 +86,39 @@ async def test_diagnostics_redact_credentials_identifiers_and_models(
     assert diagnostics["data"]["unavailable_inverter_sources"] == {
         "**REDACTED_DEVICE_2**": ["telemetry"]
     }
+
+
+def test_runtime_data_diagnostics_preserve_record_payload_shapes() -> None:
+    data = SemsData(
+        inverters={"INV1": {"sn": "INV1", "pac": 589}},
+        batteries={
+            "INV1": {
+                "cabinet": {
+                    "name": "BAT1",
+                    "functions": {
+                        "immediate_charge": {"address": "40330", "id": "80017"}
+                    },
+                }
+            }
+        },
+        immediate_charging={
+            "INV1": {
+                "enabled": True,
+                "end_charge_soc": 80,
+                "charging_power": 2000,
+            }
+        },
+        homekit={"sn": "METER1", "load": 123},
+        ev_chargers={"EV1": {"sn": "EV1", "name": "Wallbox"}},
+    )
+
+    diagnostics = _runtime_data_for_diagnostics(data)
+
+    assert diagnostics["inverters"]["INV1"]["pac"] == 589
+    assert diagnostics["batteries"]["INV1"]["cabinet"]["name"] == "BAT1"
+    assert diagnostics["batteries"]["INV1"]["cabinet"]["functions"][
+        "immediate_charge"
+    ] == {"address": "40330", "id": "80017"}
+    assert diagnostics["immediate_charging"]["INV1"]["enabled"] is True
+    assert diagnostics["homekit"]["load"] == 123
+    assert diagnostics["ev_chargers"]["EV1"]["name"] == "Wallbox"
