@@ -6,6 +6,10 @@ tracked in [`TODO.md`](./TODO.md). The sanitized captures under
 [`api_examples/`](./api_examples/) are the source of truth for API response
 shapes; endpoint behavior can vary by account, region, station, and device.
 
+The repository's canonical domain vocabulary is maintained in
+[`GLOSSARY.md`](./GLOSSARY.md). Use those terms consistently in domain,
+documentation, test, and entity names.
+
 ## Scope and status
 
 The integration connects Home Assistant config entries to GoodWe SEMS/SEMS+
