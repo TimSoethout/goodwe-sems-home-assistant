@@ -10,8 +10,8 @@ SEMS+ APIs.
 
 The integration uses the SEMS+ Web API for station and device discovery, live
 telemetry, and energy counters. The legacy monitor endpoint is not used in the
-live data path. Legacy authentication and control remain compatibility
-fallbacks for accounts and devices that need them. See the
+live data path. Legacy authentication remains a compatibility fallback while
+inverter and charger controls use the SEMS+ Web API only. See the
 [architecture plan](./ARCHITECTURE_PLAN.md) for the data flow and
 [follow-up work](./TODO.md) for known coverage gaps.
 
@@ -82,14 +82,13 @@ created for inverters; data loggers (dongles) and battery racks that SEMS+
 lists next to the inverter do not get one.
 
 The switch uses the SEMS+ Web control API when the configured account has
-remote-control permission. The legacy control API is used as a fallback when
-the Web API is unavailable or rejects the operation. A read-only Visitor
+remote-control permission. A read-only Visitor
 account can continue to provide monitoring data, but cannot be expected to
 control the inverter.
 
 These are undocumented APIs, and the inverter can take a few minutes to pick
 up a change. It takes approximately 60 seconds to start again when the
-inverter is in downtime mode. If both control APIs fail, Home Assistant
+inverter is in downtime mode. If the SEMS+ Web control API fails, Home Assistant
 reports the inverter name, serial number, and station in the service error.
 This can happen when the integration uses a read-only Visitor account. If so,
 reconfigure it with a non-Visitor GoodWe account that has remote-control

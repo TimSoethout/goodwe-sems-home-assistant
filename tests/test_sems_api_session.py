@@ -17,7 +17,6 @@ from custom_components.sems.sems_api import (
     OutOfRetries,
     SemsApi,
     SemsAuthError,
-    SemsAuthExpiredError,
     SemsRateLimitedError,
 )
 
@@ -344,29 +343,6 @@ def test_abnormal_login_code_is_not_treated_as_bad_credentials(
 def test_parse_retry_after(header: str | None, expected: int | None) -> None:
     """Only numeric Retry-After headers are used."""
     assert SemsApi._parse_retry_after(header) == expected
-
-
-def test_control_call_renews_rejected_legacy_token() -> None:
-    """A control command rejected for its token is retried with a new login."""
-    api = SemsApi(Mock(), MOCK_USERNAME, MOCK_PASSWORD)
-    api._token = {"token": "stale", "api": "https://eu.semsportal.com/api"}
-    fresh = {"token": "fresh", "api": "https://eu.semsportal.com/api"}
-
-    with (
-        patch.object(api, "getLoginToken", return_value=fresh) as mock_login,
-        patch.object(
-            api,
-            "_make_http_request",
-            side_effect=[
-                SemsAuthExpiredError("control rejected the token"),
-                {"code": 0},
-            ],
-        ) as mock_request,
-    ):
-        assert api._make_control_api_call({"InverterSN": MOCK_INVERTER_SN})
-
-    mock_login.assert_called_once()
-    assert mock_request.call_count == 2
 
 
 def test_update_credentials_drops_tokens() -> None:
