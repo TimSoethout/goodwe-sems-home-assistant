@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.components.number import NumberDeviceClass, NumberEntity, NumberMode
@@ -29,6 +30,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -53,6 +55,17 @@ _EV_CHARGER_CHARGING_STATUS = 6
 
 # SEMS+ charge modes, as listed by the Web UI mode selector (translated options).
 EV_CHARGE_MODES = {0: "fast", 1: "pv", 2: "pv_battery"}
+
+_MISSING_REFRESHES_BEFORE_RETIRE = 3
+
+
+@dataclass(frozen=True, slots=True)
+class DynamicEntityReconciliation:
+    """Explicit contract for entities reconciled by a coordinator factory."""
+
+    entities: tuple[Entity, ...]
+    missing_refreshes_before_retire: int = _MISSING_REFRESHES_BEFORE_RETIRE
+
 
 # Unit -> (device class, HA unit, state class) for dynamic factor sensors.
 _UNIT_MAP: dict[str, tuple[SensorDeviceClass | None, str, SensorStateClass]] = {
@@ -155,6 +168,25 @@ class _EvChargerEntity(CoordinatorEntity[SemsCoordinator]):
         self._attr_device_info = device_info_for_ev_charger(
             serial_number, self._charger
         )
+
+    def reconcile_from(self, replacement: _EvChargerEntity) -> None:
+        """Update stable entity metadata from a freshly constructed entity."""
+        self._sources = replacement._sources
+        self._attr_device_info = replacement._attr_device_info
+        for attr in (
+            "_attr_name",
+            "_attr_translation_key",
+            "_attr_options",
+            "_attr_native_unit_of_measurement",
+            "_attr_native_min_value",
+            "_attr_native_max_value",
+            "_attr_native_step",
+            "_attr_device_class",
+            "_attr_state_class",
+            "_attr_icon",
+        ):
+            if hasattr(replacement, attr):
+                setattr(self, attr, getattr(replacement, attr))
 
     @property
     def _charger(self) -> EvChargerRecord:
@@ -378,6 +410,7 @@ class EvChargerFactorSensor(_EvChargerEntity, SensorEntity):
         if source := factor.get("source"):
             self._sources = (source,)
         unit = str(factor.get("unit") or "").strip()
+        self._initial_unit = unit
         if mapped := _UNIT_MAP.get(unit.lower()):
             device_class, native_unit, state_class = mapped
             self._attr_device_class = device_class
@@ -385,6 +418,32 @@ class EvChargerFactorSensor(_EvChargerEntity, SensorEntity):
             self._attr_state_class = state_class
         elif unit:
             self._attr_native_unit_of_measurement = unit
+
+    @property
+    def _live_unit(self) -> str:
+        factor = self._charger.factors.get(self._code)
+        if factor is None:
+            return self._initial_unit
+        return str(factor.get("unit") or "").strip()
+
+    @property
+    def device_class(self) -> SensorDeviceClass | None:
+        if mapped := _UNIT_MAP.get(self._live_unit.lower()):
+            return mapped[0]
+        return None
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        unit = self._live_unit
+        if mapped := _UNIT_MAP.get(unit.lower()):
+            return mapped[1]
+        return unit or None
+
+    @property
+    def state_class(self) -> SensorStateClass | None:
+        if mapped := _UNIT_MAP.get(self._live_unit.lower()):
+            return mapped[2]
+        return None
 
     @property
     def native_value(self) -> float | None:
@@ -530,6 +589,8 @@ class EvChargerConfigNumber(_EvChargerEntity, NumberEntity):
         super().__init__(coordinator, serial_number, f"config-{field}")
         self._field = field
         key, unit, range_key, step = EV_CHARGER_CONFIG_NUMBERS[field]
+        self._range_key = range_key
+        self._unit = unit
         self._attr_translation_key = key
         self._attr_native_unit_of_measurement = unit
         self._attr_native_step = step
@@ -558,6 +619,14 @@ class EvChargerConfigNumber(_EvChargerEntity, NumberEntity):
         min_value = parse_float(ranges.get("min")) or 0.0
         max_value = parse_float(ranges.get("max")) or default_max
         return min_value, max_value
+
+    @property
+    def native_min_value(self) -> float:
+        return self._range(self._range_key, self._unit)[0]
+
+    @property
+    def native_max_value(self) -> float:
+        return self._range(self._range_key, self._unit)[1]
 
     @property
     def native_value(self) -> float | None:
@@ -623,6 +692,34 @@ def ev_charger_selects(coordinator: SemsCoordinator) -> list[SelectEntity]:
     ]
 
 
+def ev_charger_sensors_reconciliation(
+    coordinator: SemsCoordinator,
+) -> DynamicEntityReconciliation:
+    """Build the EV sensor reconciliation snapshot."""
+    return DynamicEntityReconciliation(tuple(ev_charger_sensors(coordinator)))
+
+
+def ev_charger_switches_reconciliation(
+    coordinator: SemsCoordinator,
+) -> DynamicEntityReconciliation:
+    """Build the EV switch reconciliation snapshot."""
+    return DynamicEntityReconciliation(tuple(ev_charger_switches(coordinator)))
+
+
+def ev_charger_numbers_reconciliation(
+    coordinator: SemsCoordinator,
+) -> DynamicEntityReconciliation:
+    """Build the EV number reconciliation snapshot."""
+    return DynamicEntityReconciliation(tuple(ev_charger_numbers(coordinator)))
+
+
+def ev_charger_selects_reconciliation(
+    coordinator: SemsCoordinator,
+) -> DynamicEntityReconciliation:
+    """Build the EV select reconciliation snapshot."""
+    return DynamicEntityReconciliation(tuple(ev_charger_selects(coordinator)))
+
+
 def async_add_coordinator_entities(
     coordinator: SemsCoordinator,
     entry: ConfigEntry,
@@ -647,3 +744,108 @@ def async_add_coordinator_entities(
 
     add_new_entities()
     entry.async_on_unload(coordinator.async_add_listener(add_new_entities))
+
+
+def _source_unavailable_retains_entity(
+    coordinator: SemsCoordinator,
+    entity: Entity,
+) -> bool:
+    """Return whether a missing dynamic entity's source is unavailable."""
+    if not isinstance(entity, _EvChargerEntity):
+        return False
+    chargers = coordinator.data.ev_chargers or {}
+    charger = chargers.get(entity.serial_number)
+    if isinstance(charger, EvChargerRecord):
+        unavailable_sources = charger.unavailable_sources
+    elif isinstance(charger, dict):
+        unavailable_sources = charger.get("unavailable_sources")
+        if not isinstance(unavailable_sources, set):
+            unavailable_sources = set()
+    else:
+        return False
+    return bool(set(entity._sources) & unavailable_sources)
+
+
+def _update_dynamic_entities(
+    tracked: dict[str, Entity],
+    missing_refreshes: dict[str, int],
+    desired: dict[str, Entity],
+) -> list[Entity]:
+    """Add or update tracked dynamic entities and reset present refresh counts."""
+    to_add: list[Entity] = []
+    for unique_id, replacement in desired.items():
+        existing = tracked.get(unique_id)
+        if existing is None:
+            tracked[unique_id] = replacement
+            to_add.append(replacement)
+            continue
+        if isinstance(existing, _EvChargerEntity) and isinstance(
+            replacement, _EvChargerEntity
+        ):
+            existing.reconcile_from(replacement)
+        missing_refreshes.pop(unique_id, None)
+    return to_add
+
+
+def _retire_missing_dynamic_entities(
+    coordinator: SemsCoordinator,
+    entry: ConfigEntry,
+    tracked: dict[str, Entity],
+    missing_refreshes: dict[str, int],
+    desired: dict[str, Entity],
+    plan: DynamicEntityReconciliation,
+) -> None:
+    """Retire dynamic entities absent beyond the stable-refresh policy."""
+    for unique_id, existing in tuple(tracked.items()):
+        if unique_id in desired:
+            continue
+        if _source_unavailable_retains_entity(coordinator, existing):
+            missing_refreshes.pop(unique_id, None)
+            continue
+        missing_refreshes[unique_id] = missing_refreshes.get(unique_id, 0) + 1
+        if missing_refreshes[unique_id] < plan.missing_refreshes_before_retire:
+            continue
+
+        ent_reg = er.async_get(coordinator.hass)
+        for registry_entry in er.async_entries_for_config_entry(
+            ent_reg, entry.entry_id
+        ):
+            if registry_entry.unique_id == unique_id:
+                ent_reg.async_remove(registry_entry.entity_id)
+                break
+        tracked.pop(unique_id, None)
+        missing_refreshes.pop(unique_id, None)
+
+
+def async_reconcile_coordinator_entities(
+    coordinator: SemsCoordinator,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+    factory: Callable[[SemsCoordinator], DynamicEntityReconciliation],
+) -> None:
+    """Add, update, and retire dynamic coordinator entities."""
+    tracked: dict[str, Entity] = {}
+    missing_refreshes: dict[str, int] = {}
+
+    @callback
+    def reconcile_entities() -> None:
+        plan = factory(coordinator)
+        desired = {
+            entity.unique_id: entity
+            for entity in plan.entities
+            if entity.unique_id is not None
+        }
+        to_add = _update_dynamic_entities(tracked, missing_refreshes, desired)
+        if to_add:
+            async_add_entities(to_add)
+        _retire_missing_dynamic_entities(
+            coordinator,
+            entry,
+            tracked,
+            missing_refreshes,
+            desired,
+            plan,
+        )
+
+    reconcile_entities()
+    entry.async_on_unload(coordinator.async_add_listener(reconcile_entities))

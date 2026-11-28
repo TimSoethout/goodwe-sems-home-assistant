@@ -11,7 +11,11 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from . import SemsConfigEntry, SemsCoordinator
 from .const import CONF_STATION_ID, parse_float, redact_sensitive_text
 from .device import device_info_for_inverter
-from .ev_charger import async_add_coordinator_entities, ev_charger_numbers
+from .ev_charger import (
+    async_add_coordinator_entities,
+    async_reconcile_coordinator_entities,
+    ev_charger_numbers_reconciliation,
+)
 from .models import BatteryFunction, InverterRecord
 
 type SetBatteryValueMethod = Callable[[str, str, str, int, str, str], None]
@@ -149,6 +153,11 @@ async def async_setup_entry(
         async_add_entities,
         lambda coordinator: [
             *_number_entities(coordinator, config_entry),
-            *ev_charger_numbers(coordinator),
         ],
+    )
+    async_reconcile_coordinator_entities(
+        config_entry.runtime_data.coordinator,
+        config_entry,
+        async_add_entities,
+        ev_charger_numbers_reconciliation,
     )

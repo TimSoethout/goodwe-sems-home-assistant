@@ -46,7 +46,11 @@ from .const import (
     redact_value,
 )
 from .device import device_info_for_homekit, device_info_for_inverter
-from .ev_charger import async_add_coordinator_entities, ev_charger_sensors
+from .ev_charger import (
+    async_add_coordinator_entities,
+    async_reconcile_coordinator_entities,
+    ev_charger_sensors_reconciliation,
+)
 from .models import HomeKitRecord, SemsData
 
 _LOGGER = logging.getLogger(__name__)
@@ -1025,8 +1029,13 @@ async def async_setup_entry(
         async_add_entities,
         lambda coordinator: [
             *_build_sensors(coordinator),
-            *ev_charger_sensors(coordinator),
         ],
+    )
+    async_reconcile_coordinator_entities(
+        coordinator,
+        config_entry,
+        async_add_entities,
+        ev_charger_sensors_reconciliation,
     )
 
 
