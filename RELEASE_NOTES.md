@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use SEMS+ Web `pThird` PV power for the HomeKit PV sensor when `pSystem` is not reported.
+
 ## 11.13.5-beta.6 - 2026-11-28
 
 ## Improve SEMS+ reliability and recovery

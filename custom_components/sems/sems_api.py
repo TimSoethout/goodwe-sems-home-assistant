@@ -2309,6 +2309,16 @@ class SemsApi:
         return result if isinstance(result, dict) else {}
 
     @staticmethod
+    def _web_pv_source(flow: dict[str, Any]) -> str:
+        sources = ("pSystem", "pThird", "pAc")
+        pv_source = next((source for source in sources if source in flow), "pAc")
+        for source in sources:
+            value = SemsApi._numeric_web_factor(flow, source)
+            if value is not None and value != 0:
+                return source
+        return pv_source
+
+    @staticmethod
     def _normalize_web_homekit_data(
         flow: dict[str, Any], smart_meter: dict[str, Any] | None = None
     ) -> dict[str, Any]:
@@ -2325,7 +2335,7 @@ class SemsApi:
             "isSemsPlusFlow": True,
         }
         for source, target in (
-            ("pSystem" if "pSystem" in flow else "pAc", "pv"),
+            (SemsApi._web_pv_source(flow), "pv"),
             ("pGrid", "grid"),
             ("pConsum", "load"),
             ("pBat", "battery"),

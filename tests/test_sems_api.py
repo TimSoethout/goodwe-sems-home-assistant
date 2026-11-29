@@ -2430,6 +2430,23 @@ class TestSemsApi:
         assert result["grid"] == 2530
         assert result["gridStatus"] == -1
 
+    def test_normalize_web_homekit_data_maps_third_party_pv(self):
+        with (API_EXAMPLES_DIR / "station_flow_third_party_pv.json").open(
+            encoding="utf-8"
+        ) as fixture:
+            flow = json.load(fixture)["data"]
+
+        result = SemsApi._normalize_web_homekit_data(flow)
+
+        assert result["pv"] == 2063
+        assert result["grid"] == -632
+        assert result["load"] == 2695
+
+    def test_normalize_web_homekit_data_uses_pac_when_third_party_pv_is_zero(self):
+        result = SemsApi._normalize_web_homekit_data({"pThird": 0, "pAc": 1.2})
+
+        assert result["pv"] == 1200
+
     def test_normalize_web_homekit_data_skips_null_and_invalid_values(self):
         """Test null or non-numeric flow values are skipped, not raised."""
         result = SemsApi._normalize_web_homekit_data(
