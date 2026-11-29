@@ -158,7 +158,6 @@ class SemsSensorDescription(SensorEntityDescription):
     custom_value_handler: Callable[[Any, SemsData | Mapping[str, Any]], Any] | None = (
         None
     )
-    value_getter: Callable[[SemsData], Any] | None = None
     disable_when_empty: bool = True
     entity_cls: type[Any] | None = None
 
@@ -181,11 +180,6 @@ def sems_sensor_description(
     entity_cls: type[Any],
 ) -> SemsSensorDescription:
     """Build a typed SEMS sensor description."""
-    path = list(value_path)
-
-    def value_getter(data: SemsData) -> Any:
-        return data.value_at(path)
-
     return SemsSensorDescription(
         key=unique_id,
         name=name,
@@ -199,7 +193,6 @@ def sems_sensor_description(
         empty_value=empty_value,
         data_type_converter=data_type_converter,
         custom_value_handler=custom_value_handler,
-        value_getter=value_getter,
         disable_when_empty=disable_when_empty,
         entity_cls=entity_cls,
     )
@@ -646,7 +639,7 @@ def sensor_options_for_data(  # noqa: C901
                 if value is None or value == "":
                     return None
                 homekit = data.homekit if isinstance(data, SemsData) else data
-                if not isinstance(homekit, Mapping):
+                if not isinstance(homekit, (Mapping, HomeKitRecord)):
                     return value
                 is_sems_plus_flow = (
                     homekit.is_sems_plus_flow
@@ -819,7 +812,7 @@ def sensor_options_for_data(  # noqa: C901
                 UnitOfElectricCurrent.AMPERE,
             ),
         ):
-            if key in data.homekit:
+            if key in data.homekit.payload:
                 sensors.append(
                     sems_homekit_sensor_description(
                         device_info,
@@ -831,8 +824,8 @@ def sensor_options_for_data(  # noqa: C901
                         SensorStateClass.MEASUREMENT,
                     )
                 )
-        if data.homekit.get(GOODWE_SPELLING.hasEnergyStatisticsCharts):
-            if any(key.startswith("Charts_") for key in data.homekit) or (
+        if data.homekit.value(GOODWE_SPELLING.hasEnergyStatisticsCharts):
+            if any(key.startswith("Charts_") for key in data.homekit.payload) or (
                 "statistics" in data.unavailable_homekit_sources
             ):
                 sensors += [
@@ -911,7 +904,7 @@ def sensor_options_for_data(  # noqa: C901
                         custom_value_handler=_percentage_handler,
                     ),
                 ]
-            if any(key.startswith("Totals_") for key in data.homekit) or (
+            if any(key.startswith("Totals_") for key in data.homekit.payload) or (
                 "statistics" in data.unavailable_homekit_sources
             ):
                 sensors += [
@@ -1073,7 +1066,6 @@ class SemsSensor(CoordinatorEntity[SemsCoordinator], SensorEntity):
         super().__init__(coordinator)
         self.entity_description = description
         self._value_path = description.value_path
-        self._value_getter = description.value_getter
         self._data_source = _data_source_for_value_path(description.value_path)
         self._data_type_converter = description.data_type_converter
         self._empty_value = description.empty_value
@@ -1127,11 +1119,6 @@ class SemsSensor(CoordinatorEntity[SemsCoordinator], SensorEntity):
         """Get the raw value from coordinator data."""
         return self.coordinator.data.value_at(self._value_path)
 
-    def _get_data_dict(self) -> Mapping[str, Any] | None:
-        """Return the dict to read values from."""
-
-        return self.coordinator.data.inverters
-
     def _source_unavailable(self) -> bool:
         """Return whether this sensor's data source failed in the last refresh."""
 
@@ -1166,11 +1153,6 @@ class SemsSensor(CoordinatorEntity[SemsCoordinator], SensorEntity):
 
 class SemsInverterSensor(SemsSensor):
     """Sensor that reads from inverter data."""
-
-    def _get_data_dict(self) -> Mapping[str, Any] | None:
-        """Return inverter dict."""
-
-        return self.coordinator.data.inverters
 
     def _source_unavailable(self) -> bool:
         """Return whether this sensor's inverter data source failed."""
@@ -1230,11 +1212,11 @@ class SemsInverterSensor(SemsSensor):
 
         attributes = {
             key: value
-            for key, value in inverter_data.items()
+            for key, value in inverter_data.payload.items()
             if key is not None and value is not None
         }
 
-        status = inverter_data.get("status")
+        status = inverter_data.status
         if status is None:
             attributes["statusText"] = "Unknown"
         else:
@@ -1248,11 +1230,6 @@ class SemsInverterSensor(SemsSensor):
 
 class SemsHomekitSensor(SemsSensor):
     """Sensor that reads from HomeKit/powerflow data."""
-
-    def _get_data_dict(self) -> Mapping[str, Any] | None:
-        """Return HomeKit dict."""
-
-        return self.coordinator.data.homekit
 
     def _source_unavailable(self) -> bool:
         """Return whether this sensor's HomeKit data source failed."""
@@ -1298,9 +1275,10 @@ class SemsLegacyPowerflowSensor(SemsHomekitSensor):
         if value is None:
             return None
 
-        data = self._get_data_dict()
-        if data is None:
+        homekit = self.coordinator.data.homekit
+        if homekit is None:
             return value
+        data = homekit.payload
 
         # The gridStatus gate only applies to legacy SEMS powerflow data; SEMS+
         # flow data uses a different status convention and a plain load value.
@@ -1345,25 +1323,25 @@ class SemsLegacyPowerflowSensor(SemsHomekitSensor):
 
         attributes = {
             key: value
-            for key, value in data.items()
+            for key, value in data.payload.items()
             if key is not None and value is not None
         }
 
         for key in ("pv", "bettery", "load", "grid"):
-            if key in data:
-                attributes[key] = self._strip_watt_suffix(data.get(key))
+            if key in data.payload:
+                attributes[key] = self._strip_watt_suffix(data.value(key))
 
-        attributes["statusText"] = self._status_text(data.get("gridStatus"))
+        attributes["statusText"] = self._status_text(data.grid_status)
 
-        load_status = data.get("loadStatus")
+        load_status = data.load_status
         try:
             load_status_int = int(load_status) if load_status is not None else None
         except TypeError, ValueError:
             load_status_int = None
 
         if load_status_int == -1:
-            attributes["PowerFlowDirection"] = f"Export {data.get('grid')}"
+            attributes["PowerFlowDirection"] = f"Export {data.value('grid')}"
         if load_status_int == 1:
-            attributes["PowerFlowDirection"] = f"Import {data.get('grid')}"
+            attributes["PowerFlowDirection"] = f"Import {data.value('grid')}"
 
         return attributes

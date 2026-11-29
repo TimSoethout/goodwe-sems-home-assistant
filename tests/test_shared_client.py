@@ -247,7 +247,8 @@ def test_parse_battery_menu() -> None:
             }
         }
     )
-    assert parsed["immediate_charge"] == {"address": "47545", "id": "1"}
+    assert parsed["immediate_charge"].address == "47545"
+    assert parsed["immediate_charge"].id == "1"
 
 
 def test_normalize_station_data_keeps_optional_shapes_typed() -> None:
@@ -277,14 +278,16 @@ def test_normalize_station_data_keeps_optional_shapes_typed() -> None:
         lambda current_sn: current_sn,
     )
 
-    assert normalized.inverters["INV1"]["sn"] == "INV1"
+    assert normalized.inverter("INV1").value("sn") == "INV1"
     assert normalized.currency == "EUR"
     assert normalized.battery_storage_supported
     assert normalized.battery_cabinets[0].index == 1
-    assert normalized.ev_chargers == {"CHG1": {"sn": "CHG1"}}
+    charger = normalized.ev_charger("CHG1")
+    assert charger is not None
+    assert charger.as_dict() == {"sn": "CHG1"}
     assert normalized.homekit is not None
-    assert normalized.homekit["Charts_sum"] == 0.5
-    assert normalized.homekit["Totals_buy"] == 42
+    assert normalized.homekit.value("Charts_sum") == 0.5
+    assert normalized.homekit.value("Totals_buy") == 42
 
 
 @pytest.mark.parametrize(
@@ -400,8 +403,11 @@ async def test_optional_cabinet_failure_keeps_station_data(
     ):
         result = await coordinator._async_update_data()
 
-    assert result.inverters["GW0000SN000TEST1"]["sn"] == "GW0000SN000TEST1"
-    assert result.batteries == previous_batteries
+    assert result.inverter("GW0000SN000TEST1").value("sn") == "GW0000SN000TEST1"
+    battery = result.battery("GW0000SN000TEST1", "battery-1")
+    assert battery is not None
+    assert battery.name == "Existing battery"
+    assert battery.functions == {}
 
 
 async def test_coordinator_normalizes_optional_powerflow_data(
@@ -437,8 +443,8 @@ async def test_coordinator_normalizes_optional_powerflow_data(
     mock_cabinets.assert_not_called()
     assert result.inverters == {}
     assert result.homekit is not None
-    assert result.homekit["all_time_generation"] is None
-    assert result.homekit[GOODWE_SPELLING.hasEnergyStatisticsCharts] is True
+    assert result.homekit.value("all_time_generation") is None
+    assert result.homekit.value(GOODWE_SPELLING.hasEnergyStatisticsCharts) is True
 
 
 async def test_entries_of_one_account_share_one_client(hass: HomeAssistant) -> None:

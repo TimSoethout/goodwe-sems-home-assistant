@@ -108,7 +108,11 @@ def _runtime_data_for_diagnostics(coordinator_data: Any) -> dict[str, Any]:
     if immediate is not None:
         data["immediate_charging"] = {
             serial_number: (
-                dict(record.payload)
+                {
+                    "enabled": record.enabled,
+                    "end_charge_soc": record.end_charge_soc,
+                    "charging_power": record.charging_power,
+                }
                 if isinstance(record, ImmediateChargingState)
                 else dict(record)
             )

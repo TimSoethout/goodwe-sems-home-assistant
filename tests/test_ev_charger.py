@@ -28,6 +28,7 @@ from custom_components.sems.ev_charger import (
     EvChargerStatusSensor,
     ev_charger_sensors,
 )
+from custom_components.sems.models import EvChargerRecord
 from custom_components.sems.sems_api import (
     OutOfRetries,
     SemsApi,
@@ -616,7 +617,12 @@ async def test_ev_charger_commands_report_errors(hass: HomeAssistant) -> None:
     with pytest.raises(HomeAssistantError, match="model is unknown"):
         await switch.async_turn_on()
 
-    coordinator.data.ev_chargers[CHARGER_SN]["mode_info"] = MODE_INFO
+    charger = coordinator.data.ev_chargers[CHARGER_SN]
+    if not isinstance(charger, EvChargerRecord):
+        charger = EvChargerRecord.from_payload(CHARGER_SN, charger)
+        coordinator.data.ev_chargers[CHARGER_SN] = charger
+    charger.mode_info.clear()
+    charger.mode_info.update(MODE_INFO)
     coordinator.sems_api.startEvCharging.return_value = False
     with pytest.raises(HomeAssistantError, match="SEMS rejected"):
         await switch.async_turn_on()

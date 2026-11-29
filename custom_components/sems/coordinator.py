@@ -283,11 +283,9 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                 )
                 continue
             immediate_charging[inverter_sn] = ImmediateChargingState(
-                payload={
-                    "enabled": bool(state_data.get("47545", 0)),
-                    "end_charge_soc": state_data.get("47546", 0),
-                    "charging_power": state_data.get("47603", 0),
-                }
+                enabled=bool(state_data.get("47545", 0)),
+                end_charge_soc=state_data.get("47546", 0),
+                charging_power=state_data.get("47603", 0),
             )
 
         return immediate_charging
