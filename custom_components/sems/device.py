@@ -6,6 +6,7 @@ from typing import Any
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import DOMAIN, LEGACY_HOMEKIT_DEVICE_ID, homekit_device_id
+from .models import InverterRecord
 
 
 def device_info_for_homekit(station_id: str | None) -> DeviceInfo:
@@ -36,24 +37,39 @@ _NON_INVERTER_DEVICE_LABELS = {
 _SERIAL_SUFFIX_LENGTH = 4
 
 
-def is_inverter(inverter_data: Mapping[str, Any]) -> bool:
+def is_inverter(inverter_data: InverterRecord | Mapping[str, Any]) -> bool:
     """Return whether the device is an inverter that accepts inverter commands.
 
     Data without a SEMS+ ``deviceType`` comes from the inverter list and is
     treated as an inverter.
     """
-    device_type = inverter_data.get("deviceType")
+    device_type = (
+        inverter_data.device_type
+        if isinstance(inverter_data, InverterRecord)
+        else inverter_data.get("deviceType")
+    )
     return device_type is None or device_type in _INVERTER_DEVICE_TYPES
 
 
-def _device_name(serial_number: str, inverter_data: Mapping[str, Any]) -> str:
-    name = str(inverter_data.get("name") or serial_number)
-    label = _NON_INVERTER_DEVICE_LABELS.get(str(inverter_data.get("deviceType")))
+def _device_name(
+    serial_number: str, inverter_data: InverterRecord | Mapping[str, Any]
+) -> str:
+    name = str(
+        inverter_data.name
+        if isinstance(inverter_data, InverterRecord)
+        else inverter_data.get("name") or serial_number
+    )
+    device_type = (
+        inverter_data.device_type
+        if isinstance(inverter_data, InverterRecord)
+        else inverter_data.get("deviceType")
+    )
+    label = _NON_INVERTER_DEVICE_LABELS.get(str(device_type))
     if label is None:
         return f"Inverter {name}"
     if not name.casefold().startswith(label.casefold()):
         name = f"{label} {name}"
-    if inverter_data.get("deviceType") == "DONGLE" and serial_number not in name:
+    if device_type == "DONGLE" and serial_number not in name:
         # SEMS+ names every station's data logger "Dongle 1"; add the end of
         # the serial number so dongles of different stations can be told apart.
         name = f"{name} ({serial_number[-_SERIAL_SUFFIX_LENGTH:]})"
@@ -61,7 +77,7 @@ def _device_name(serial_number: str, inverter_data: Mapping[str, Any]) -> str:
 
 
 def device_info_for_inverter(
-    serial_number: str, inverter_data: Mapping[str, Any]
+    serial_number: str, inverter_data: InverterRecord | Mapping[str, Any]
 ) -> DeviceInfo:
     """Build device info for an inverter.
 
@@ -69,13 +85,27 @@ def device_info_for_inverter(
     same inverter are grouped under the same device and show a consistent name.
     """
 
-    firmware_version = inverter_data.get("firmwareversion")
+    firmware_version = (
+        inverter_data.firmware_version
+        if isinstance(inverter_data, InverterRecord)
+        else inverter_data.get("firmwareversion")
+    )
     if firmware_version in (None, ""):
         sw_version = "unknown"
     else:
         sw_version = str(firmware_version)
 
-    label = _NON_INVERTER_DEVICE_LABELS.get(str(inverter_data.get("deviceType")))
+    device_type = (
+        inverter_data.device_type
+        if isinstance(inverter_data, InverterRecord)
+        else inverter_data.get("deviceType")
+    )
+    label = _NON_INVERTER_DEVICE_LABELS.get(str(device_type))
+    model_type = (
+        inverter_data.model_type
+        if isinstance(inverter_data, InverterRecord)
+        else inverter_data.get("model_type")
+    )
 
     # NOTE: We intentionally keep fallbacks here because not every SEMS payload
     # is guaranteed to contain `model_type`, `firmwareversion`, etc.
@@ -85,7 +115,7 @@ def device_info_for_inverter(
         manufacturer="GoodWe",
         # SEMS+ has no model for dongles and battery racks; the derived
         # `model_type` would only repeat the device name.
-        model=label or inverter_data.get("model_type", "unknown"),
+        model=label or model_type or "unknown",
         sw_version=sw_version,
         # The legacy SEMS portal has been shut down.
         configuration_url=SEMS_PLUS_URL,

@@ -136,6 +136,15 @@ def _factor_name(code: str, alias: str) -> str:
     return " ".join(part.capitalize() for part in re.split(r"[_\s-]+", text) if part)
 
 
+def _ev_charger_record(
+    serial_number: str, charger: EvChargerRecord | dict[str, Any]
+) -> EvChargerRecord:
+    """Adapt legacy dict-shaped test and compatibility data to a typed record."""
+    if isinstance(charger, EvChargerRecord):
+        return charger
+    return EvChargerRecord.from_payload(serial_number, charger)
+
+
 class _EvChargerEntity(CoordinatorEntity[SemsCoordinator]):
     """Base entity for an EV charger.
 
@@ -159,19 +168,20 @@ class _EvChargerEntity(CoordinatorEntity[SemsCoordinator]):
     @property
     def _charger(self) -> EvChargerRecord:
         raw = (self.coordinator.data.ev_chargers or {}).get(self.serial_number)
-        if isinstance(raw, EvChargerRecord):
-            return raw
-        if isinstance(raw, dict):
-            return EvChargerRecord.from_payload(self.serial_number, raw)
-        return EvChargerRecord(self.serial_number)
+        if raw is None:
+            return EvChargerRecord(
+                serial_number=self.serial_number, name=self.serial_number
+            )
+        return _ev_charger_record(self.serial_number, raw)
 
     @property
     def available(self) -> bool:
         """Return False when the charger or one of its data sources is missing."""
         charger = self._charger
+        raw = (self.coordinator.data.ev_chargers or {}).get(self.serial_number)
         return (
             super().available
-            and bool(charger)
+            and raw is not None
             and not set(self._sources) & charger.unavailable_sources
         )
 
@@ -574,28 +584,32 @@ class EvChargerConfigNumber(_EvChargerEntity, NumberEntity):
 
 def ev_charger_numbers(coordinator: SemsCoordinator) -> list[NumberEntity]:
     """Return "More Control" numbers reported by each charger."""
-    return [
-        EvChargerConfigNumber(coordinator, serial_number, field)
-        for serial_number, charger in (coordinator.data.ev_chargers or {}).items()
-        for field in EV_CHARGER_CONFIG_NUMBERS
-        if charger.get("detail", {}).get(field) is not None
-    ]
+    numbers: list[NumberEntity] = []
+    for serial_number, raw_charger in (coordinator.data.ev_chargers or {}).items():
+        charger = _ev_charger_record(serial_number, raw_charger)
+        numbers.extend(
+            EvChargerConfigNumber(coordinator, serial_number, field)
+            for field in EV_CHARGER_CONFIG_NUMBERS
+            if charger.detail.get(field) is not None
+        )
+    return numbers
 
 
 def ev_charger_sensors(coordinator: SemsCoordinator) -> list[SensorEntity]:
     """Return sensor entities for all discovered EV chargers."""
     sensors: list[SensorEntity] = []
-    for serial_number, charger in (coordinator.data.ev_chargers or {}).items():
+    for serial_number, raw_charger in (coordinator.data.ev_chargers or {}).items():
+        charger = _ev_charger_record(serial_number, raw_charger)
         sensors.append(EvChargerStatusSensor(coordinator, serial_number))
         sensors.append(EvChargerPlugSensor(coordinator, serial_number))
-        if "charging_power" in charger:
+        if charger.charging_power is not None:
             sensors.append(EvChargerPowerSensor(coordinator, serial_number))
         sensors.extend(
             EvChargerSessionSensor(coordinator, serial_number, field)
             for field in EV_CHARGER_SESSION_SENSORS
-            if charger.get("charge_log", {}).get(field) is not None
+            if charger.charge_log.get(field) is not None
         )
-        for code, factor in charger.get("factors", {}).items():
+        for code, factor in charger.factors.items():
             sensors.append(
                 EvChargerFactorSensor(coordinator, serial_number, code, factor)
             )
@@ -605,12 +619,13 @@ def ev_charger_sensors(coordinator: SemsCoordinator) -> list[SensorEntity]:
 def ev_charger_switches(coordinator: SemsCoordinator) -> list[SwitchEntity]:
     """Return charging switches for all discovered EV chargers."""
     switches: list[SwitchEntity] = []
-    for serial_number, charger in (coordinator.data.ev_chargers or {}).items():
+    for serial_number, raw_charger in (coordinator.data.ev_chargers or {}).items():
+        charger = _ev_charger_record(serial_number, raw_charger)
         switches.append(EvChargerChargingSwitch(coordinator, serial_number))
         switches.extend(
             EvChargerConfigSwitch(coordinator, serial_number, field)
             for field in EV_CHARGER_CONFIG_SWITCHES
-            if charger.get("detail", {}).get(field) is not None
+            if charger.detail.get(field) is not None
         )
     return switches
 
