@@ -1992,6 +1992,48 @@ async def test_homekit_only_station_without_inverters(
     assert entry.state is ConfigEntryState.LOADED
 
 
+async def test_web_flow_third_party_pv_sensor_from_captured_sample(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+) -> None:
+    del enable_custom_integrations
+    fixture_path = (
+        Path(__file__).parent.parent
+        / "api_examples"
+        / "station_flow_third_party_pv.json"
+    )
+    with fixture_path.open(encoding="utf-8") as fixture:
+        flow = json.load(fixture)["data"]
+
+    payload = {
+        "hasPowerflow": True,
+        "hasEnergeStatisticsCharts": False,
+        "powerflow": SemsApi._normalize_web_homekit_data(flow),
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Test",
+        data={
+            CONF_USERNAME: "user",
+            CONF_PASSWORD: "pass",
+            CONF_STATION_ID: MOCK_POWER_STATION_ID,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    with _mock_no_battery_api(payload):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    pv_entity_id = er.async_get(hass).async_get_entity_id(
+        Platform.SENSOR, DOMAIN, f"{MOCK_STATION_SERIAL}-pv"
+    )
+    assert pv_entity_id is not None
+    pv_state = hass.states.get(pv_entity_id)
+    assert pv_state is not None
+    assert float(pv_state.state) == 2063
+
+
 async def test_no_inverter_or_powerflow_data_fails_setup(
     hass: HomeAssistant,
     enable_custom_integrations: None,

@@ -1,0 +1,22 @@
+{
+  "code": "00000",
+  "description": "Success",
+  "traceId": "<trace_id>",
+  "data": {
+    "id": "<station_id>",
+    "name": "<station_name>",
+    "status": "1",
+    "isGoodweInverter": false,
+    "flows": {
+      "pSystem": [
+        "pGrid"
+      ]
+    },
+    "pAc": 0,
+    "pThird": 2.063,
+    "pGrid": -0.632,
+    "pConsum": 2.695,
+    "consumFlag": false,
+    "refreshTime": "2026-11-21T11:18:00"
+  }
+}
