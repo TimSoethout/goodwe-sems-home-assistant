@@ -134,7 +134,39 @@ class TestSemsApiTelecounting:
             "proGridStatsTotal": 400.0,
         }
 
-        mock_api_call.side_effect = SemsRateLimitedError(retry_after=60)
+    @patch("custom_components.sems.sems_api.time.monotonic")
+    @patch("custom_components.sems.sems_api.dt_util.now")
+    @patch.object(SemsApi, "_make_api_call")
+    def test_smart_meter_empty_result_keeps_cached_counters(
+        self,
+        mock_api_call: Mock,
+        mock_now: Mock,
+        mock_monotonic: Mock,
+    ) -> None:
+        """An empty telecounting result preserves the last smart-meter values."""
+        mock_now.return_value = datetime(2026, 11, 20, 12)
+        mock_monotonic.return_value = 1000.0
+        mock_api_call.return_value = [
+            {
+                "code": "telecounting",
+                "factors": [
+                    {"code": "proPurchaseStatsToday", "data": "7.88"},
+                    {"code": "proGridStatsToday", "data": "1.50"},
+                    {"code": "proPurchaseStatsTotal", "data": "800"},
+                    {"code": "proGridStatsTotal", "data": "400"},
+                ],
+            }
+        ]
+        assert (
+            self.api.getWebInverterTelecounting(
+                "station",
+                "METER1",
+                device_type="SMART_METER",
+            )["proPurchaseStatsToday"]
+            == 7.88
+        )
+
+        mock_api_call.return_value = None
         assert self.api.getWebInverterTelecounting(
             "station",
             "METER1",
@@ -142,6 +174,49 @@ class TestSemsApiTelecounting:
         ) == {
             "proPurchaseStatsToday": 7.88,
             "proGridStatsToday": 1.5,
+            "proPurchaseStatsTotal": 800.0,
+            "proGridStatsTotal": 400.0,
+        }
+
+    @patch("custom_components.sems.sems_api.time.monotonic")
+    @patch("custom_components.sems.sems_api.dt_util.now")
+    @patch.object(SemsApi, "_make_api_call")
+    def test_smart_meter_empty_result_drops_daily_counters_at_midnight(
+        self,
+        mock_api_call: Mock,
+        mock_now: Mock,
+        mock_monotonic: Mock,
+    ) -> None:
+        """An empty midnight result does not publish stale daily values."""
+        mock_now.return_value = datetime(2026, 11, 22, 12)
+        mock_monotonic.return_value = 1000.0
+        mock_api_call.return_value = [
+            {
+                "code": "telecounting",
+                "factors": [
+                    {"code": "proPurchaseStatsToday", "data": "7.88"},
+                    {"code": "proGridStatsToday", "data": "1.50"},
+                    {"code": "proPurchaseStatsTotal", "data": "800"},
+                    {"code": "proGridStatsTotal", "data": "400"},
+                ],
+            }
+        ]
+        assert (
+            self.api.getWebInverterTelecounting(
+                "station",
+                "METER1",
+                device_type="SMART_METER",
+            )["proPurchaseStatsToday"]
+            == 7.88
+        )
+
+        mock_now.return_value = datetime(2026, 11, 22, 23, 59)
+        mock_api_call.return_value = None
+        assert self.api.getWebInverterTelecounting(
+            "station",
+            "METER1",
+            device_type="SMART_METER",
+        ) == {
             "proPurchaseStatsTotal": 800.0,
             "proGridStatsTotal": 400.0,
         }

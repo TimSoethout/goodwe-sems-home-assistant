@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+## 11.13.5-beta.7 - 2026-11-30
+
+## Stabilize telecounting during SEMS+ rate limits
+
+- Spread week/month/year telecounting refreshes across separate polls instead
+  of requesting all slow groups together.
+- Keep last normalized counter values available during HTTP 429 and retry
+  failures, including smart-meter daily and lifetime counters outside the
+  midnight rollover hold.
+- Preserve cold-start unavailable behavior and avoid publishing stale smart-meter
+  daily values during midnight rollover.
+- Add focused regressions for cached fallback, staggered slow-group refresh,
+  partial failures, and empty telecounting responses.
+
+### Compatibility and limitations
+
+- No configuration changes or entity migrations are required.
+- SEMS+ may still return HTTP 429; a small account burst can continue to enter
+  the existing client-wide cool-down and recover on a later successful poll.
+
+### Related
+
+- [#323](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/323) -
+  HTTP 429 from telecounting causes unavailable entities and escalating backoff.
+- [#337](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/337) -
+  telecounting 429 recovery and staggered slow-group refresh.
+
+### Contributors
+
+- [@TimSoethout](https://github.com/TimSoethout) - implementation, review,
+  captures, and release preparation.
+- [@donok1](https://github.com/donok1) - diagnosis and staggered-refresh proposal.
+- [@Copilot](https://github.com/apps/copilot-swe-agent) - implementation,
+  regression coverage, and typed boundary refactor.
+
 ## 11.13.5-beta.6 - 2026-11-28
 
 ## Improve SEMS+ reliability and recovery
