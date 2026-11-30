@@ -1596,8 +1596,13 @@ class SemsApi:
             key: value for key, value in cached[1].items() if not key.startswith("_")
         }
         if device_type == "SMART_METER":
-            for key in _SMART_METER_DAILY_COUNTER_KEYS:
-                public.pop(key, None)
+            now = dt_util.now()
+            fallback_hold = (now.hour == 23 and now.minute >= 58) or (
+                now.hour == 0 and now.minute <= 20
+            )
+            if fallback_hold:
+                for key in _SMART_METER_DAILY_COUNTER_KEYS:
+                    public.pop(key, None)
         return public or None
 
     def _prune_web_cache(self) -> None:
