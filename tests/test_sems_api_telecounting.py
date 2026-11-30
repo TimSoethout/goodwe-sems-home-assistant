@@ -102,6 +102,53 @@ class TestSemsApiTelecounting:
     @patch("custom_components.sems.sems_api.time.monotonic")
     @patch("custom_components.sems.sems_api.dt_util.now")
     @patch.object(SemsApi, "_make_api_call")
+    def test_smart_meter_429_keeps_cached_daily_counters(
+        self,
+        mock_api_call: Mock,
+        mock_now: Mock,
+        mock_monotonic: Mock,
+    ) -> None:
+        """A smart-meter 429 preserves cached daily and lifetime counters."""
+        mock_now.return_value = datetime(2026, 11, 20, 12)
+        mock_monotonic.return_value = 1000.0
+        mock_api_call.return_value = [
+            {
+                "code": "telecounting",
+                "factors": [
+                    {"code": "proPurchaseStatsToday", "data": "7.88"},
+                    {"code": "proGridStatsToday", "data": "1.50"},
+                    {"code": "proPurchaseStatsTotal", "data": "800"},
+                    {"code": "proGridStatsTotal", "data": "400"},
+                ],
+            }
+        ]
+
+        assert self.api.getWebInverterTelecounting(
+            "station",
+            "METER1",
+            device_type="SMART_METER",
+        ) == {
+            "proPurchaseStatsToday": 7.88,
+            "proGridStatsToday": 1.5,
+            "proPurchaseStatsTotal": 800.0,
+            "proGridStatsTotal": 400.0,
+        }
+
+        mock_api_call.side_effect = SemsRateLimitedError(retry_after=60)
+        assert self.api.getWebInverterTelecounting(
+            "station",
+            "METER1",
+            device_type="SMART_METER",
+        ) == {
+            "proPurchaseStatsToday": 7.88,
+            "proGridStatsToday": 1.5,
+            "proPurchaseStatsTotal": 800.0,
+            "proGridStatsTotal": 400.0,
+        }
+
+    @patch("custom_components.sems.sems_api.time.monotonic")
+    @patch("custom_components.sems.sems_api.dt_util.now")
+    @patch.object(SemsApi, "_make_api_call")
     def test_spreads_slow_group_refreshes(
         self,
         mock_api_call: Mock,
