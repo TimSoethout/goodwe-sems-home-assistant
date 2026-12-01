@@ -12,7 +12,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
+from homeassistant.const import (
+    CONF_PASSWORD,
+    CONF_USERNAME,
+    STATE_UNAVAILABLE,
+    Platform,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import async_get_platforms
@@ -23,6 +28,7 @@ from custom_components.sems import (
     SemsDataUpdateCoordinator,
     _normalize_energy_statistics_charts,
 )
+from custom_components.sems.api.web_adapter import normalize_battery_rack
 from custom_components.sems.const import (
     CONF_STATION_ID,
     DOMAIN,
@@ -1047,6 +1053,102 @@ async def test_captured_semsplus_hybrid_and_statistics_reach_sensors(
         assert state is not None
         assert float(state.state) == pytest.approx(expected_value)
         assert state.attributes["unit_of_measurement"] == unit
+
+
+async def test_reported_direct_battery_racks_reach_unavailable_sensors(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+) -> None:
+    """Create Battery 0 entities for direct racks without live telemetry."""
+    del enable_custom_integrations
+    fixture = (
+        Path(__file__).parent.parent
+        / "api_examples"
+        / "semsplus_hybrid"
+        / "direct_battery_racks_issue_319.json"
+    )
+    snapshot = json.loads(fixture.read_text(encoding="utf-8"))["data"]
+    inverters = {}
+    for serial_number, reported_device in snapshot["inverters"].items():
+        device = reported_device.copy()
+        if device["deviceType"] == "BATTERY_RACK":
+            device = normalize_battery_rack(device)
+        inverters[serial_number] = device
+
+    unavailable_inverters = snapshot["unavailable_inverter_sources"]
+    data_result = {
+        "inverter": [{"invert_full": device} for device in inverters.values()],
+        "hasPowerflow": True,
+        "powerflow": snapshot["homekit"],
+        "unavailable_data_sources": {
+            "inverters": {
+                serial_number: set(sources)
+                for serial_number, sources in unavailable_inverters.items()
+            },
+            "homekit": set(snapshot["unavailable_homekit_sources"]),
+        },
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Test",
+        data={
+            CONF_USERNAME: "user",
+            CONF_PASSWORD: "pass",
+            CONF_STATION_ID: MOCK_POWER_STATION_ID,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getData",
+        return_value=data_result,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    coordinator_data = entry.runtime_data.coordinator.data
+    assert coordinator_data is not None
+    racks = {
+        serial_number: device
+        for serial_number, device in coordinator_data.inverters.items()
+        if device["deviceType"] == "BATTERY_RACK"
+    }
+    assert len(racks) == 6
+    assert all(device["battery_count"] == 1 for device in racks.values())
+    assert all(len(device["more_batterys"]) == 1 for device in racks.values())
+
+    entity_registry = er.async_get(hass)
+    for serial_number in racks:
+        assert (
+            entity_registry.async_get_entity_id(
+                Platform.SENSOR, DOMAIN, f"{serial_number}-0-soc"
+            )
+            is not None
+        )
+
+    for serial_number in ("<rack_without_data_1>", "<rack_without_data_2>"):
+        entity_id = entity_registry.async_get_entity_id(
+            Platform.SENSOR, DOMAIN, f"{serial_number}-0-soc"
+        )
+        assert entity_id is not None
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == STATE_UNAVAILABLE
+
+    soc_entity_id = entity_registry.async_get_entity_id(
+        Platform.SENSOR, DOMAIN, "<rack_with_counters_and_telemetry>-0-soc"
+    )
+    assert soc_entity_id is not None
+    soc_state = hass.states.get(soc_entity_id)
+    assert soc_state is not None
+    assert float(soc_state.state) == 100
+    charge_entity_id = entity_registry.async_get_entity_id(
+        Platform.SENSOR, DOMAIN, "<rack_with_counters_and_telemetry>-eChargeDay"
+    )
+    assert charge_entity_id is not None
+    charge_state = hass.states.get(charge_entity_id)
+    assert charge_state is not None
+    assert float(charge_state.state) == 5.3
 
 
 async def test_failed_smart_meter_telemetry_marks_only_meter_sensors_unavailable(

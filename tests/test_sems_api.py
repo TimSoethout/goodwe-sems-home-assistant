@@ -285,6 +285,18 @@ def test_battery_rack_normalization() -> None:
     ]
 
 
+def test_battery_rack_normalization_without_telemetry() -> None:
+    """Keep counters and add an empty slot when rack telemetry is unavailable."""
+    data = normalize_battery_rack({"status": 5, "eChargeDay": 5.3})
+
+    assert data == {
+        "status": 5,
+        "eChargeDay": 5.3,
+        "battery_count": 1,
+        "more_batterys": [{}],
+    }
+
+
 class TestSemsApi:
     """Test class for SemsApi."""
 
@@ -4484,8 +4496,9 @@ class TestSemsApi:
         ]
         assert result["inverter"][0]["invert_full"]["pac"] == 2500
         assert result["inverter"][0]["invert_full"]["pmeter"] == -1000
-        assert "battery_count" not in result["inverter"][1]["invert_full"]
-        assert "more_batterys" not in result["inverter"][1]["invert_full"]
+        battery_rack = result["inverter"][1]["invert_full"]
+        assert battery_rack["battery_count"] == 1
+        assert battery_rack["more_batterys"] == [{}]
         assert mock_telemetry.call_count == 2
         assert mock_telecounting.call_count == 2
 
