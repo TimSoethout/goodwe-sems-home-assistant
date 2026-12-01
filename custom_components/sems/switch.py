@@ -31,6 +31,7 @@ from .const import (
 )
 from .device import device_info_for_inverter, is_inverter
 from .ev_charger import async_add_coordinator_entities, ev_charger_switches
+from .models import BatteryFunction, InverterRecord
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,7 +52,9 @@ class SemsSwitchBase(CoordinatorEntity[SemsCoordinator], SwitchEntity):
         name: str,
     ) -> None:
         super().__init__(coordinator)
-        inverter_data = coordinator.data.inverters.get(serial_number, {})
+        inverter_data = coordinator.data.inverter(serial_number)
+        if inverter_data is None:
+            inverter_data = InverterRecord(serial_number)
         self._attr_device_info = device_info_for_inverter(serial_number, inverter_data)
         self._attr_unique_id = f"{serial_number}-{function_name}"
         self._attr_name = name
@@ -83,10 +86,8 @@ class SemsInverterSwitch(SemsSwitchBase):
         data = self.coordinator.data
         if data is None:
             return None
-        return (
-            data.inverters.get(self.serial_number, {}).get("status")
-            in INVERTER_ON_STATUSES
-        )
+        inverter = data.inverter(self.serial_number)
+        return inverter is not None and inverter.status in INVERTER_ON_STATUSES
 
     @property
     def available(self) -> bool:
@@ -105,14 +106,15 @@ class SemsInverterSwitch(SemsSwitchBase):
             raise HomeAssistantError(
                 f"Unable to update {redact_sensitive_text(self.entity_id or 'unknown')}: inverter is unavailable"
             )
-        name = data.inverters[self.serial_number].get("name")
-        return name if isinstance(name, str) else self.serial_number
+        inverter = data.inverter(self.serial_number)
+        return inverter.name if inverter is not None else self.serial_number
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         name = self._inverter_name()
         # "Start up" does not bring an inverter out of Standby (reported
         # status "Waiting"); only the SEMS+ Web "Restart" command does.
-        status = self.coordinator.data.inverters[self.serial_number].get("status")
+        inverter = self.coordinator.data.inverter(self.serial_number)
+        status = inverter.status if inverter is not None else None
         command = (
             _COMMAND_RESTART
             if status in INVERTER_WAITING_STATUSES
@@ -146,7 +148,7 @@ class SemsBatteryImmediateChargingSwitch(SemsSwitchBase):
         serial_number: str,
         battery_id: str,
         battery_name: str,
-        functions: dict[str, dict[str, str]],
+        functions: dict[str, BatteryFunction],
     ) -> None:
         super().__init__(
             coordinator,
@@ -171,10 +173,8 @@ class SemsBatteryImmediateChargingSwitch(SemsSwitchBase):
 
     @property
     def is_on(self) -> bool | None:
-        state = (self.coordinator.data.immediate_charging or {}).get(self.serial_number)
-        if state is None:
-            return None
-        return bool(state.get("enabled", False))
+        state = self.coordinator.data.immediate_charging_state(self.serial_number)
+        return None if state is None else state.enabled
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         function = self.functions["immediate_charge"]
@@ -183,8 +183,8 @@ class SemsBatteryImmediateChargingSwitch(SemsSwitchBase):
             self.plant_id,
             self.serial_number,
             self.battery_id,
-            function["address"],
-            function["id"],
+            function.address,
+            function.id,
         )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
@@ -194,8 +194,8 @@ class SemsBatteryImmediateChargingSwitch(SemsSwitchBase):
             self.plant_id,
             self.serial_number,
             self.battery_id,
-            function["address"],
-            function["id"],
+            function.address,
+            function.id,
         )
 
 
@@ -242,7 +242,7 @@ def _switch_entities(
             switch_entities.append(SemsInverterSwitch(coordinator, sn))
     for sn, bats in (coordinator.data.batteries or {}).items():
         for bat_id, bat_data in bats.items():
-            functions = bat_data["functions"]
+            functions = bat_data.functions
             if {"immediate_charge", "stop_charging"} <= functions.keys():
                 switch_entities.append(
                     SemsBatteryImmediateChargingSwitch(
@@ -250,7 +250,7 @@ def _switch_entities(
                         config_entry.data[CONF_STATION_ID],
                         sn,
                         bat_id,
-                        bat_data["name"],
+                        bat_data.name,
                         functions,
                     )
                 )

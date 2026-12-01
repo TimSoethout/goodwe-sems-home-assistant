@@ -25,7 +25,12 @@ from .const import (
     redact_value,
     scan_interval_seconds,
 )
-from .models import BatteryCabinet, SemsData
+from .models import (
+    BatteryCabinet,
+    BatteryRecord,
+    ImmediateChargingState,
+    SemsData,
+)
 from .normalization import (
     normalize_cabinet_index,
     normalize_station_data,
@@ -199,7 +204,7 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
 
     async def _async_get_battery_functions(
         self, battery_cabinets: tuple[BatteryCabinet, ...]
-    ) -> dict[str, dict[str, dict[str, Any]]] | None:
+    ) -> dict[str, dict[str, BatteryRecord]] | None:
         """Fetch and retain supported battery functions."""
         if battery_cabinets:
             _LOGGER.debug("Getting battery general functions for each cabinet")
@@ -245,13 +250,13 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
         )
 
     async def _async_get_immediate_charging(
-        self, batteries: dict[str, dict[str, dict[str, Any]]] | None
-    ) -> dict[str, dict[str, Any]] | None:
+        self, batteries: dict[str, dict[str, BatteryRecord]] | None
+    ) -> dict[str, ImmediateChargingState] | None:
         """Fetch immediate-charging state for battery-equipped inverters."""
         if not batteries:
             return None
 
-        immediate_charging: dict[str, dict[str, Any]] = {}
+        immediate_charging: dict[str, ImmediateChargingState] = {}
         for inverter_sn in batteries:
             try:
                 immediate_charging_result = await self.hass.async_add_executor_job(
@@ -277,11 +282,11 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                     redact_value(inverter_sn),
                 )
                 continue
-            immediate_charging[inverter_sn] = {
-                "enabled": bool(state_data.get("47545", 0)),
-                "end_charge_soc": state_data.get("47546", 0),
-                "charging_power": state_data.get("47603", 0),
-            }
+            immediate_charging[inverter_sn] = ImmediateChargingState(
+                enabled=bool(state_data.get("47545", 0)),
+                end_charge_soc=state_data.get("47546", 0),
+                charging_power=state_data.get("47603", 0),
+            )
 
         return immediate_charging
 

@@ -35,6 +35,7 @@ from custom_components.sems.sensor import (
     _data_source_for_value_path,
     _percentage_handler,
     convert_status_to_label,
+    get_homekit_sn,
     get_value_from_path,
     sensor_options_for_data,
 )
@@ -142,6 +143,11 @@ def test_sensor_value_handlers_cover_missing_and_invalid_values() -> None:
     assert load_status_handler("", data.homekit) is None
     assert load_status_handler(5, {}) == 5
     assert battery_handler(5, data.homekit) == 5
+    assert load_status_handler(5, {"gridStatus": "-1"}) == -5
+    assert battery_handler(5, {GOODWE_SPELLING.batteryStatus: "-1"}) == -5
+    assert load_status_handler(5, object()) == 5
+    assert get_homekit_sn({"sn": "METER2"}) == "METER2"
+    assert get_homekit_sn({"sn": 123}) is None
 
 
 def test_sensor_options_skip_missing_chart_series() -> None:
@@ -246,7 +252,7 @@ async def test_legacy_homekit_sensor_attributes_handle_optional_values(
     coordinator = entry.runtime_data.coordinator
     homekit = coordinator.data.homekit
     assert homekit is not None
-    homekit.update(
+    homekit.payload.update(
         {
             "pv": "1(W)",
             "bettery": "2(W)",
@@ -264,7 +270,8 @@ async def test_legacy_homekit_sensor_attributes_handle_optional_values(
         for platform in async_get_platforms(hass, DOMAIN)
         for entity in platform.entities.values()
     }
-    legacy_sensor = entities[f"{homekit['sn']}-homekit"]
+    assert homekit.serial_number is not None
+    legacy_sensor = entities[f"{homekit.serial_number}-homekit"]
 
     assert legacy_sensor.native_value == 12
     attributes = legacy_sensor.extra_state_attributes
@@ -278,25 +285,25 @@ async def test_legacy_homekit_sensor_attributes_handle_optional_values(
     assert None not in attributes
     assert "PowerFlowDirection" not in attributes
 
-    homekit.pop("isSemsPlusFlow")
-    homekit.pop("gridStatus")
+    homekit.payload.pop("isSemsPlusFlow")
+    homekit.payload.pop("gridStatus")
     assert legacy_sensor.native_value == 12
-    homekit["gridStatus"] = "1"
+    homekit.payload["gridStatus"] = "1"
     assert legacy_sensor.native_value == 12
-    homekit["gridStatus"] = "0"
+    homekit.payload["gridStatus"] = "0"
     assert legacy_sensor.native_value == 0
-    homekit["gridStatus"] = "invalid"
+    homekit.payload["gridStatus"] = "invalid"
     assert legacy_sensor.native_value == 12
 
-    homekit["loadStatus"] = -1
+    homekit.payload["loadStatus"] = -1
     assert legacy_sensor.extra_state_attributes["PowerFlowDirection"] == "Export -3(W)"
-    homekit["loadStatus"] = 1
+    homekit.payload["loadStatus"] = 1
     assert legacy_sensor.extra_state_attributes["PowerFlowDirection"] == "Import -3(W)"
 
     legacy_sensor._attr_unique_id = "not-a-legacy-homekit-sensor"
     assert legacy_sensor.native_value == 12
     assert legacy_sensor.extra_state_attributes is None
-    legacy_sensor._attr_unique_id = f"{homekit['sn']}-homekit"
+    legacy_sensor._attr_unique_id = f"{homekit.serial_number}-homekit"
 
     coordinator.async_set_updated_data(SemsData(inverters={}, homekit=None))
     with patch.object(
@@ -430,8 +437,7 @@ async def test_sensor_state_from_coordinator(
     assert base_sensor.native_value is None
     assert base_sensor._attr_name == "Test Sensor"
     assert base_sensor._attr_translation_key == "test_sensor"
-    with patch.object(base_sensor, "_get_data_dict", return_value=None):
-        assert base_sensor._get_native_value_from_coordinator() is None
+    assert base_sensor._get_native_value_from_coordinator() is None
 
     def reject_conversion(_value: Any) -> Any:
         raise TypeError("invalid value")
@@ -845,7 +851,7 @@ async def test_captured_semsplus_meter_data_reaches_homekit_sensors(
     coordinator_data = entry.runtime_data.coordinator.data
     assert coordinator_data is not None
     assert coordinator_data.homekit is not None
-    homekit_sn = coordinator_data.homekit["sn"]
+    homekit_sn = coordinator_data.homekit.serial_number
     ent_reg = er.async_get(hass)
 
     for unique_id, expected_value, unit in (
@@ -1014,15 +1020,17 @@ async def test_captured_semsplus_hybrid_and_statistics_reach_sensors(
     inverter_sn, inverter_data = next(
         (sn, data)
         for sn, data in coordinator_data.inverters.items()
-        if data.get("deviceType") == "INVERTER"
+        if data.device_type == "INVERTER"
     )
-    assert inverter_data["battery_count"] == 1
-    assert len(inverter_data["more_batterys"]) == 1
+    assert inverter_data.value("battery_count") == 1
+    battery = inverter_data.battery(0)
+    assert battery is not None
+    assert battery["soc"] == 99
     assert sorted(requested_years) == [2025, 2026]
-    assert coordinator_data.homekit["Totals_sum"] == pytest.approx(7436.1)
+    assert coordinator_data.homekit.value("Totals_sum") == pytest.approx(7436.1)
 
     entity_registry = er.async_get(hass)
-    homekit_sn = coordinator_data.homekit["sn"]
+    homekit_sn = coordinator_data.homekit.serial_number
     for unique_id, expected_value, unit in (
         (f"{inverter_sn}-power", 897, "W"),
         (f"{inverter_sn}-eChargeDay", 20.3, "kWh"),

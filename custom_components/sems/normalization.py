@@ -9,7 +9,15 @@ from typing import Any
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from .const import GOODWE_SPELLING, homekit_station_serial
-from .models import BatteryCabinet, SemsData
+from .models import (
+    BatteryCabinet,
+    BatteryFunction,
+    BatteryRecord,
+    EvChargerRecord,
+    HomeKitRecord,
+    InverterRecord,
+    SemsData,
+)
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
@@ -87,7 +95,9 @@ def normalize_unavailable_sources(
     return inverter_sources, raw_homekit_sources
 
 
-def normalize_inverters(data_result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def normalize_inverters(
+    data_result: dict[str, Any],
+) -> dict[str, InverterRecord]:
     """Normalize valid inverter records and skip malformed optional entries."""
     raw_inverters = data_result.get("inverter")
     if raw_inverters is None:
@@ -97,7 +107,7 @@ def normalize_inverters(data_result: dict[str, Any]) -> dict[str, dict[str, Any]
             "Error communicating with API: invalid inverter data. See debug logs."
         )
 
-    inverters: dict[str, dict[str, Any]] = {}
+    inverters: dict[str, InverterRecord] = {}
     for inverter in raw_inverters:
         if not isinstance(inverter, dict):
             continue
@@ -106,7 +116,9 @@ def normalize_inverters(data_result: dict[str, Any]) -> dict[str, dict[str, Any]
             continue
         serial_number = invert_full.get("sn")
         if isinstance(serial_number, str):
-            inverters[serial_number] = invert_full
+            inverters[serial_number] = InverterRecord.from_payload(
+                serial_number, invert_full
+            )
     return inverters
 
 
@@ -158,11 +170,11 @@ def normalize_battery_cabinets(
 
 def normalize_homekit(
     data_result: dict[str, Any],
-    inverters: dict[str, dict[str, Any]],
+    inverters: dict[str, InverterRecord],
     kpi: dict[str, Any],
     station_id: str,
     registered_homekit_sn: Callable[[str | None], str | None],
-) -> dict[str, Any] | None:
+) -> HomeKitRecord | None:
     """Normalize optional HomeKit/power-flow data."""
     if not data_result.get("hasPowerflow"):
         return None
@@ -176,10 +188,10 @@ def normalize_homekit(
         charts = data_result.get(GOODWE_SPELLING.energyStatisticsCharts)
         charts = charts if isinstance(charts, dict) else {}
         capacities = [
-            float(inverter["capacity"])
+            float(inverter.value("capacity"))
             for inverter in inverters.values()
-            if isinstance(inverter.get("capacity"), (int, float))
-            and not isinstance(inverter.get("capacity"), bool)
+            if isinstance(inverter.value("capacity"), (int, float))
+            and not isinstance(inverter.value("capacity"), bool)
         ]
         charts = normalize_energy_statistics_charts(
             charts,
@@ -205,7 +217,7 @@ def normalize_homekit(
         homekit_serial = homekit_station_serial(station_id)
     powerflow["sn"] = homekit_serial
     powerflow["all_time_generation"] = kpi.get("total_power")
-    return powerflow
+    return HomeKitRecord.from_payload(powerflow)
 
 
 def normalize_station_data(
@@ -231,6 +243,13 @@ def normalize_station_data(
         isinstance(info, dict) and info.get("is_stored") is True
     ) or isinstance(data_result.get("_energy_storage_cabinets"), dict)
     ev_chargers = data_result.get("ev_chargers")
+    normalized_ev_chargers: dict[str, EvChargerRecord] | None = None
+    if isinstance(ev_chargers, dict):
+        normalized_ev_chargers = {
+            serial_number: EvChargerRecord.from_payload(serial_number, charger)
+            for serial_number, charger in ev_chargers.items()
+            if isinstance(serial_number, str) and isinstance(charger, dict)
+        }
     homekit = normalize_homekit(
         data_result,
         inverters,
@@ -247,15 +266,15 @@ def normalize_station_data(
         battery_storage_supported=battery_storage_supported,
         homekit=homekit,
         currency=currency,
-        ev_chargers=ev_chargers if isinstance(ev_chargers, dict) else None,
+        ev_chargers=normalized_ev_chargers,
         unavailable_inverter_sources=unavailable_inverters,
         unavailable_homekit_sources=unavailable_homekit,
     )
 
 
-def parse_battery_menu(functions: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def parse_battery_menu(functions: dict[str, Any]) -> dict[str, BatteryFunction]:
     """Extract supported immediate-charging function metadata."""
-    parsed: dict[str, dict[str, Any]] = {}
+    parsed: dict[str, BatteryFunction] = {}
     function_menus = functions.get("functionMenus")
     if not isinstance(function_menus, dict):
         return parsed
@@ -276,19 +295,19 @@ def parse_battery_menu(functions: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 isinstance(function_key, str)
                 and function_key in _IMMEDIATE_CHARGING_FUNCTION_KEYS
             ):
-                parsed[function_key] = {
-                    "address": function.get("address"),
-                    "id": function.get("id"),
-                }
+                parsed[function_key] = BatteryFunction(
+                    address=function.get("address"),
+                    id=function.get("id"),
+                )
     return parsed
 
 
 def parse_battery_functions(
     function_responses: dict[str, dict[str, dict[str, Any]]],
     battery_cabinets: tuple[BatteryCabinet, ...],
-) -> dict[str, dict[str, dict[str, Any]]] | None:
+) -> dict[str, dict[str, BatteryRecord]] | None:
     """Build the typed battery capability shape from API function responses."""
-    batteries: dict[str, dict[str, dict[str, Any]]] = {}
+    batteries: dict[str, dict[str, BatteryRecord]] = {}
     for serial_number, cabinets in function_responses.items():
         for cabinet_id, functions in cabinets.items():
             supported = parse_battery_menu(functions)
@@ -303,10 +322,10 @@ def parse_battery_functions(
                 ),
                 "",
             )
-            batteries.setdefault(serial_number, {})[cabinet_id] = {
-                "name": cabinet_name,
-                "functions": supported,
-            }
+            batteries.setdefault(serial_number, {})[cabinet_id] = BatteryRecord(
+                name=cabinet_name,
+                functions=supported,
+            )
     return batteries or None
 
 
