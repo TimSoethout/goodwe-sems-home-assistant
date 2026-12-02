@@ -1,0 +1,159 @@
+{
+  "provenance": "issue_report",
+  "source": "https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/319#issuecomment-7300947776",
+  "description": "Sanitized normalized coordinator snapshot from Home Assistant diagnostics; not a raw SEMS API response.",
+  "data": {
+    "inverters": {
+      "<integrated_cabinet>": {
+        "sn": "<integrated_cabinet>",
+        "name": "Integrated cabinet",
+        "model": "GW9.999K-EHA-G20",
+        "deviceType": "ENERGY_STORAGE_INTEGRATED_CABINET",
+        "status": 5,
+        "isHems": false,
+        "hour_total": 6041.0,
+        "tempperature": 34.2,
+        "vac1": 245.4,
+        "iac1": 11.8,
+        "fac1": 49.97,
+        "pac": 1982.0,
+        "vpv1": 256.2,
+        "capacity": 9.999,
+        "eday": 45.8,
+        "eweek": 95.5,
+        "thismonthetotle": 45.8,
+        "eyear": 4220.8,
+        "etotal": 4220.8,
+        "eChargeDay": 26.3,
+        "eDischargeDay": 7.5,
+        "echarge_total": 6974.6,
+        "edischarge_total": 6755.4,
+        "model_type": "Integrated cabinet"
+      },
+      "<rack_offline>": {
+        "sn": "<rack_offline>",
+        "name": "Battery rack offline",
+        "model": "GW8.3-BAT-D-G20",
+        "deviceType": "BATTERY_RACK",
+        "status": 0,
+        "isHems": false,
+        "pac": 0,
+        "eChargeDay": 0.0,
+        "eDischargeDay": 0.0,
+        "echarge_total": 1192.6,
+        "edischarge_total": 1161.1,
+        "model_type": "Battery rack"
+      },
+      "<rack_with_counters>": {
+        "sn": "<rack_with_counters>",
+        "name": "Battery rack with counters",
+        "model": "GW8.3-BAT-D-G20",
+        "deviceType": "BATTERY_RACK",
+        "status": 5,
+        "isHems": false,
+        "eChargeDay": 5.3,
+        "eDischargeDay": 1.5,
+        "echarge_total": 607.9,
+        "edischarge_total": 579.3,
+        "battery_count": 1,
+        "more_batterys": [
+          {
+            "pbattery": 6.153,
+            "vbattery": 422.0,
+            "soc": 100.0,
+            "soh": 100.0,
+            "bms_temperature": 31.0
+          }
+        ],
+        "model_type": "Battery rack"
+      },
+      "<rack_with_counters_and_telemetry>": {
+        "sn": "<rack_with_counters_and_telemetry>",
+        "name": "Battery rack with counters and telemetry",
+        "model": "GW8.3-BAT-D-G20",
+        "deviceType": "BATTERY_RACK",
+        "status": 5,
+        "isHems": false,
+        "eChargeDay": 5.3,
+        "eDischargeDay": 1.5,
+        "echarge_total": 1221.5,
+        "edischarge_total": 1183.4,
+        "battery_count": 1,
+        "more_batterys": [
+          {
+            "pbattery": 6.146,
+            "vbattery": 421.5,
+            "soc": 100.0,
+            "soh": 100.0,
+            "bms_temperature": 27.0
+          }
+        ],
+        "model_type": "Battery rack"
+      },
+      "<rack_with_telemetry>": {
+        "sn": "<rack_with_telemetry>",
+        "name": "Battery rack with telemetry",
+        "model": "GW8.3-BAT-D-G20",
+        "deviceType": "BATTERY_RACK",
+        "status": 5,
+        "isHems": false,
+        "battery_count": 1,
+        "more_batterys": [
+          {
+            "pbattery": 0.0,
+            "vbattery": 419.1,
+            "soc": 100.0,
+            "soh": 100.0,
+            "bms_temperature": 29.0
+          }
+        ],
+        "model_type": "Battery rack"
+      },
+      "<rack_without_data_1>": {
+        "sn": "<rack_without_data_1>",
+        "name": "Battery rack without data 1",
+        "model": "GW8.3-BAT-D-G20",
+        "deviceType": "BATTERY_RACK",
+        "status": 5,
+        "isHems": false,
+        "model_type": "Battery rack"
+      },
+      "<rack_without_data_2>": {
+        "sn": "<rack_without_data_2>",
+        "name": "Battery rack without data 2",
+        "model": "GW8.3-BAT-D-G20",
+        "deviceType": "BATTERY_RACK",
+        "status": 5,
+        "isHems": false,
+        "model_type": "Battery rack"
+      }
+    },
+    "batteries": null,
+    "immediate_charging": null,
+    "homekit": {
+      "sn": "<station_homekit_serial>",
+      "gridStatus": -1,
+      "loadStatus": -1,
+      "isSemsPlusFlow": true,
+      "pv": 2077.0,
+      "grid": 73.0,
+      "load": 2004.0,
+      "battery": 0.0,
+      "soc": 100,
+      "batteryStatus": 1,
+      "bettery": 0.0,
+      "betteryStatus": 1,
+      "hasEnergeStatisticsCharts": true,
+      "all_time_generation": null
+    },
+    "currency": null,
+    "ev_chargers": null,
+    "unavailable_inverter_sources": {
+      "<rack_with_telemetry>": ["counters"],
+      "<rack_without_data_1>": ["counters", "telemetry"],
+      "<rack_without_data_2>": ["counters", "telemetry"],
+      "<integrated_cabinet>": ["cabinets"]
+    },
+    "unavailable_homekit_sources": ["counters", "telemetry"]
+  }
+}

@@ -22,4 +22,9 @@ def normalize_battery_rack(device_data: dict[str, Any]) -> dict[str, Any]:
     if battery_data:
         device_data["battery_count"] = 1
         device_data["more_batterys"] = [battery_data]
+    else:
+        existing_batteries = device_data.get("more_batterys")
+        if not isinstance(existing_batteries, list) or not existing_batteries:
+            device_data["more_batterys"] = [{}]
+        device_data["battery_count"] = 1
     return device_data

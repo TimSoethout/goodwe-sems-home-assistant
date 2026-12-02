@@ -89,6 +89,7 @@ commit an unredacted HAR.
 | [`semsplus_hybrid/all_status.json`](./semsplus_hybrid/all_status.json) | `GET /web/sems-plant/api/stations/device/all-status?stationId=<station_id>` | SEMS+ Web token and `X-Signature` | `INVERTER`, `BATTERY_RACK`, and `DONGLE` groups; install `addTime` |
 | [`semsplus_hybrid/station_flow.json`](./semsplus_hybrid/station_flow.json) | `GET /web/sems-plant/api/stations/flow?stationId=<station_id>` | SEMS+ Web token and `X-Signature` | Hybrid `pSystem`, `pAc`, `pBat`, `pGrid`, `pConsum`, `soc`, and flow directions |
 | [`semsplus_hybrid/battery_system_telemetry.json`](./semsplus_hybrid/battery_system_telemetry.json) | `GET /web/sems-plant/api/equipments/<bat_sys_sn>/telemetry?deviceType=BAT_SYS&pwId=<station_id>` | SEMS+ Web token and `X-Signature` | BAT_SYS SOC/SOH, power, voltage, current, temperature, and current limits |
+| [`semsplus_hybrid/direct_battery_racks_issue_319.json`](./semsplus_hybrid/direct_battery_racks_issue_319.json) | Diagnostics-derived normalized coordinator snapshot from [issue #319](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/319); not a direct HTTP response | N/A | One integrated cabinet and six direct `BATTERY_RACK` records, including online racks with missing telemetry and counters plus the reported unavailable-source sets |
 | [`semsplus_hybrid/inverter_telemetry.json`](./semsplus_hybrid/inverter_telemetry.json) | `GET /web/sems-plant/api/equipments/<sn>/telemetry?deviceType=INVERTER&pwId=<station_id>` | SEMS+ Web token and `X-Signature` | Hybrid inverter AC/PV and MPPT factors |
 | [`semsplus_hybrid/inverter_telecounting.json`](./semsplus_hybrid/inverter_telecounting.json) | `GET /web/sems-plant/api/equipments/<sn>/telecounting?deviceType=INVERTER&pwId=<station_id>` | SEMS+ Web token and `X-Signature` | PV, charge, and discharge counters |
 | [`semsplus_hybrid/related_devices_storage_cabinet.json`](./semsplus_hybrid/related_devices_storage_cabinet.json) | `GET /web/sems-plant/api/equipments/<sn>/relatedDevices?deviceType=ENERGY_STORAGE_INTEGRATED_CABINET&pwId=<station_id>` | SEMS+ Web token and `X-Signature` | Related BAT_SYS device metadata |
@@ -99,6 +100,10 @@ commit an unredacted HAR.
 
 The hybrid capture set and its observed units and device relationships are
 documented in [`semsplus_hybrid/README.md`](./semsplus_hybrid/README.md).
+The `direct_battery_racks_issue_319.json` file is separate `issue_report`
+evidence derived from sanitized Home Assistant diagnostics, not an API
+capture. It preserves the normalized device and availability shape needed to
+regress direct battery-rack entity creation.
 The separate [`station_flow_battery_directions.json`](./station_flow_battery_directions.json)
 capture records the EU installation's reported flow signs in all four
 battery/grid operating states. It keeps the 19:31 portal observation, 19:32

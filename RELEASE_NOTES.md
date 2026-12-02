@@ -2,7 +2,38 @@
 
 ## Unreleased
 
-- Use SEMS+ Web `pThird` PV power for the HomeKit PV sensor when `pSystem` is not reported.
+## 11.13.5-beta.8 - 2026-12-01
+
+## Preserve direct battery-rack entities
+
+- Keep one Battery 0 entity set for every directly discovered SEMS+ battery
+  rack, even when that poll has no live telemetry.
+- Mark empty battery slots unavailable instead of omitting their entities, while
+  preserving available telemetry and battery counters.
+- Use SEMS+ Web `pThird` PV power for the HomeKit PV sensor when `pSystem` is
+  not reported.
+
+### Compatibility and limitations
+
+- No configuration changes or entity migrations are required.
+- Sensors remain unavailable until SEMS+ returns telemetry for the affected
+  rack; the fix preserves the entities but cannot reconstruct missing readings.
+
+### Related
+
+- [#319](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/319) -
+  missing direct battery-rack entities.
+- [#347](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/347) -
+  direct battery-rack normalization and diagnostics-derived regression fixture.
+
+### Contributors
+
+- [@bogpopa](https://github.com/bogpopa) - diagnostics, installation testing,
+  and issue troubleshooting.
+- [@TimSoethout](https://github.com/TimSoethout) - review and release
+  preparation.
+- [@Copilot](https://github.com/apps/copilot-swe-agent) - implementation and
+  fixture-backed regression coverage.
 
 ## 11.13.5-beta.7 - 2026-11-30
 

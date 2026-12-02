@@ -9,7 +9,9 @@ via the storage-cabinet `relatedDevices` call) and a `DONGLE`.
 
 Serials, station IDs, trace IDs and names are placeholders.
 `statistics_month_2026-08.json` is synthetic (shape copied from a real month
-response); every other file is a real response with identifiers replaced.
+response). `direct_battery_racks_issue_319.json` is an `issue_report` derived
+from sanitized Home Assistant diagnostics, not an API response. Every other
+file is a real response with identifiers replaced.
 
 | File | Request |
 | --- | --- |
@@ -21,6 +23,7 @@ response); every other file is a real response with identifiers replaced.
 | `station_flow.json` | `GET /sems-plant/api/stations/flow?stationId=` |
 | `statistics_day.json`, `statistics_year_*.json`, `statistics_month_*.json` | `POST /sems-plant/api/stations/statistics` |
 | `statistics_invalid_dimension.json` | same endpoint with `dimension: "total"` (rejected, `S0327`) |
+| `direct_battery_racks_issue_319.json` | Diagnostics-derived normalized coordinator snapshot from issue #319 (no endpoint) |
 
 ## Observations
 
