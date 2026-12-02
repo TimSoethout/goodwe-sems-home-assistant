@@ -71,12 +71,15 @@ class TestSemsApiTelecounting:
             "etotal": 100.0,
         }
 
+    @patch("custom_components.sems.sems_api.dt_util.now")
     @patch.object(SemsApi, "_make_api_call")
     def test_cold_start_429_remains_unavailable(
         self,
         mock_api_call: Mock,
+        mock_now: Mock,
     ) -> None:
         """A cold start cannot publish counter data it never received."""
+        mock_now.return_value = datetime(2026, 11, 20, 12)
 
         def fake_api_call(url_part: str, *args: object, **kwargs: object):
             group = url_part.split("&groups=")[-1]
