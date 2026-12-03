@@ -2,112 +2,86 @@
 
 ## Unreleased
 
-## 11.13.5-beta.8 - 2026-12-01
+## 11.13.5 - 2026-12-03
 
-## Preserve direct battery-rack entities
+## Preserve SEMS+ entities and counters through partial and rate-limited polls
 
-- Keep one Battery 0 entity set for every directly discovered SEMS+ battery
-  rack, even when that poll has no live telemetry.
-- Mark empty battery slots unavailable instead of omitting their entities, while
-  preserving available telemetry and battery counters.
+- Preserve every discovered battery slot and keep battery, HomeKit, daily
+  energy, lifetime energy, and smart-meter entities registered through
+  transient SEMS+ telemetry, statistics, battery, and control failures.
+- Spread week/month/year telecounting refreshes across separate polls and keep
+  the last normalized counters available during HTTP 429 and retry failures,
+  including smart-meter daily and lifetime counters outside the midnight
+  rollover hold.
+- Preserve direct battery-rack entities for every discovered SEMS+ rack, mark
+  empty battery slots unavailable, and retain available telemetry and counters.
 - Use SEMS+ Web `pThird` PV power for the HomeKit PV sensor when `pSystem` is
   not reported.
+- Add captured three-phase `PHASE-A/B/C:Iac` grid-current sensors and restore
+  the inverter Standby-to-Restart control path.
+- Paginate station discovery, serialize shared-account station refreshes, and
+  normalize station and battery-cabinet responses once before coordinator
+  entities consume them.
+- Protect smart-meter daily values across transient drops and midnight rollover,
+  and retain valid partial source data until later successful polls recover.
+
+### Prerelease history
+
+- **11.13.5-beta.8 - 2026-12-01** — preserve direct battery-rack entities,
+  unavailable empty slots, and direct-rack telemetry/counter fallback.
+- **11.13.5-beta.7 - 2026-11-30** — stabilize telecounting during HTTP 429,
+  stagger slow refresh groups, and preserve cached counters.
+- **11.13.5-beta.6 - 2026-11-28** — improve partial-poll reliability and
+  recovery, restore Standby-to-Restart, and strengthen async transport,
+  rollover, and shared-account polling.
+- Earlier beta releases shipped partial-poll entity and lifetime-statistics
+  recovery, three-phase grid-current mapping, shared-account station polling,
+  and Standby control improvements.
 
 ### Compatibility and limitations
 
 - No configuration changes or entity migrations are required.
-- Sensors remain unavailable until SEMS+ returns telemetry for the affected
-  rack; the fix preserves the entities but cannot reconstruct missing readings.
+- SEMS+ may still return HTTP 429 or temporary unavailable data; optional
+  data recovers on a later successful poll.
+- Restart and battery controls require SEMS+ remote-control permission.
+- Three-phase Iac sensors apply only to devices that report the captured
+  `PHASE-A/B/C:Iac` factor keys.
+- A live six-battery installation and additional inverter firmware remain
+  unverified; verify Start/Stop and battery controls for your hardware.
+- Sensors for missing direct-battery-rack telemetry remain unavailable until
+  SEMS+ returns supported readings.
 
 ### Related
 
+- [#265](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/265) -
+  Restart command for inverters in Standby.
+- [#296](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/296) -
+  captured three-phase SEMS+ grid AC current mapping.
 - [#319](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/319) -
-  missing direct battery-rack entities.
-- [#347](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/347) -
-  direct battery-rack normalization and diagnostics-derived regression fixture.
-
-### Contributors
-
-- [@bogpopa](https://github.com/bogpopa) - diagnostics, installation testing,
-  and issue troubleshooting.
-- [@TimSoethout](https://github.com/TimSoethout) - review and release
-  preparation.
-- [@Copilot](https://github.com/apps/copilot-swe-agent) - implementation and
-  fixture-backed regression coverage.
-
-## 11.13.5-beta.7 - 2026-11-30
-
-## Stabilize telecounting during SEMS+ rate limits
-
-- Spread week/month/year telecounting refreshes across separate polls instead
-  of requesting all slow groups together.
-- Keep last normalized counter values available during HTTP 429 and retry
-  failures, including smart-meter daily and lifetime counters outside the
-  midnight rollover hold.
-- Use SEMS+ Web `pThird` PV power for the HomeKit PV sensor when `pSystem`
-  is not reported.
-- Preserve cold-start unavailable behavior and avoid publishing stale smart-meter
-  daily values during midnight rollover.
-- Add focused regressions for cached fallback, staggered slow-group refresh,
-  partial failures, and empty telecounting responses.
-
-### Compatibility and limitations
-
-- No configuration changes or entity migrations are required.
-- SEMS+ may still return HTTP 429; a small account burst can continue to enter
-  the existing client-wide cool-down and recover on a later successful poll.
-
-### Related
-
+  missing battery and daily-energy entities.
+- [#320](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/320) -
+  partial-poll recovery.
 - [#323](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/323) -
   HTTP 429 from telecounting causes unavailable entities and escalating backoff.
 - [#337](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/337) -
   telecounting 429 recovery and staggered slow-group refresh.
+- [#347](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/347) -
+  direct battery-rack normalization and diagnostics-derived regression fixture.
+- [#303](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/303),
+  [#329](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/329),
+  and [#334](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/334) -
+  smart-meter rollover, Standby recovery, and async transport review fixes.
 
 ### Contributors
 
+- [@PvdGulik](https://github.com/PvdGulik) - three-phase capture, Standby issue
+  report, implementation, and hardware validation.
+- [@bogpopa](https://github.com/bogpopa) - partial-poll reporting, diagnostics,
+  installation testing, and issue troubleshooting.
+- [@donok1](https://github.com/donok1) - diagnosis, staggered-refresh proposal,
+  and partial-poll testing.
 - [@TimSoethout](https://github.com/TimSoethout) - implementation, review,
-  captures, and release preparation.
-- [@donok1](https://github.com/donok1) - diagnosis and staggered-refresh proposal.
-- [@Copilot](https://github.com/apps/copilot-swe-agent) - implementation,
-  regression coverage, and typed boundary refactor.
-
-## 11.13.5-beta.6 - 2026-11-28
-
-## Improve SEMS+ reliability and recovery
-
-- Preserve valid inverter and HomeKit data when optional battery, telemetry, or
-  control discovery requests fail after retries, permission denial, or rate
-  limiting.
-- Normalize station and battery-cabinet responses once before coordinator
-  entities consume them, retaining existing battery and entity behavior across
-  partial polling failures.
-- Restore the inverter Standby-to-Restart control path and strengthen
-  smart-meter rollover recovery.
-- Use the injected async transport for SEMS+ HTTP work while retaining bounded
-  compatibility retries and shared-account polling.
-
-### Compatibility and limitations
-
-- No configuration changes or entity migrations are required.
-- A live six-battery installation and additional device firmware remain
-  unverified; verify Start/Stop and battery controls for your hardware.
-- Optional data can remain unavailable on a refresh and recover on a later
-  successful poll.
-
-### Related
-
-- [#303](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/303) -
-  smart-meter rollover protection.
-- [#329](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/329) -
-  standby and rollover recovery.
-- [#334](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/334) -
-  async transport review fixes.
-
-### Contributors
-
-- [@TimSoethout](https://github.com/TimSoethout) - implementation, review,
-  captures, and release preparation.
+  captures, rebase work, and release preparation.
 - [@Copilot](https://github.com/apps/copilot-swe-agent) - implementation,
   regression coverage, and typed boundary refactor.
 
