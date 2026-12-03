@@ -142,9 +142,6 @@ class ApiEndpoint(NamedTuple):
     token_type: TokenType
 
 
-_POWER_CONTROL_ENDPOINT = ApiEndpoint(
-    "/PowerStation/SaveRemoteControlInverter", "legacy"
-)
 _WEB_DEVICE_FUNCTION_TREE_ENDPOINT = ApiEndpoint(
     "/sems-remote/api/v2/address/remote/getTopTreeByCode", "web"
 )
@@ -888,12 +885,6 @@ class SemsApi:
         ).hexdigest()
         return base64.b64encode(md5_password.encode("utf-8")).decode("utf-8")
 
-    def _is_powerstation_route(self, url_part: str) -> bool:
-        """Return whether the route should use the legacy PowerStation host."""
-        return url_part.startswith("/PowerStation") or url_part.startswith(
-            "/v3/PowerStation"
-        )
-
     def _extract_gateway_region(self, api_base: str) -> str | None:
         """Return the region from a strictly validated SEMS API base."""
         try:
@@ -916,7 +907,7 @@ class SemsApi:
         path = parsed.path.rstrip("/")
         if path == "/web/sems":
             match = _SemsGatewayHostPattern.fullmatch(parsed.hostname)
-        elif path == "/api":
+        elif path in {"/api", "/sems"}:
             match = _SemsLegacyHostPattern.fullmatch(parsed.hostname)
         else:
             return None
@@ -936,26 +927,9 @@ class SemsApi:
         trailing_slash = "/" if path.endswith("/") else ""
         if path.rstrip("/") == "/web/sems":
             return f"https://{region}-gateway.semsportal.com/web/sems{trailing_slash}"
-        return f"https://{region}.semsportal.com/api{trailing_slash}"
-
-    def _normalize_powerstation_api_base(self, api_base: str, url_part: str) -> str:
-        """Return the effective API base for PowerStation requests."""
-        validated_base = self._validated_api_base(api_base)
-        if validated_base is None:
-            raise ValueError("SEMS login returned an unsupported API base")
-
-        if not self._is_powerstation_route(url_part):
-            return validated_base
-
-        if urlsplit(validated_base).path.rstrip("/") != "/web/sems":
-            return validated_base
-
-        region = self._extract_gateway_region(validated_base)
-        if region is None:
-            raise ValueError("SEMS login returned an unsupported API base")
-        rewritten_base = f"https://{region}.semsportal.com/api"
-        _LOGGER.debug("SEMS - Rewriting a regional PowerStation API route")
-        return rewritten_base
+        if path.rstrip("/") == "/api":
+            return f"https://{region}.semsportal.com/api{trailing_slash}"
+        return f"https://{region}.semsportal.com/sems{trailing_slash}"
 
     def _get_authenticated_request_context(
         self,
@@ -975,7 +949,9 @@ class SemsApi:
             token_type, operation_name, stale_generation
         )
 
-        api_base = self._normalize_powerstation_api_base(token["api"], url_part)
+        api_base = self._validated_api_base(token["api"])
+        if api_base is None:
+            raise ValueError("SEMS login returned an unsupported API base")
         api_url = f"{api_base.rstrip('/')}/{url_part.lstrip('/')}"
         headers = self._build_authenticated_headers(token)
 
@@ -3481,76 +3457,6 @@ class SemsApi:
             is not None
         )
 
-    def _make_control_api_call(
-        self,
-        data: dict[str, Any],
-        renewToken: bool = False,
-        maxTokenRetries: int = 2,
-        operation_name: str = "Control API call",
-    ) -> bool:
-        """Make a control API call with different response handling."""
-        _LOGGER.debug("SEMS - Making %s", operation_name)
-        if maxTokenRetries <= 0:
-            _LOGGER.info("SEMS - Maximum token fetch tries reached, aborting for now")
-            raise OutOfRetries
-
-        api_url, headers, _generation = self._get_authenticated_request_context(
-            _POWER_CONTROL_ENDPOINT.url_part,
-            renewToken,
-            operation_name,
-            token_type=_POWER_CONTROL_ENDPOINT.token_type,
-        )
-
-        try:
-            # Control API uses different validation (HTTP status code), so don't validate JSON response code
-            self._make_http_request(
-                api_url,
-                headers,
-                json_data=data,
-                operation_name=operation_name,
-                validate_code=False,
-            )
-
-            # For control API, any successful HTTP response (status 200) means success
-            # The _make_http_request already validated HTTP status via raise_for_status()
-            return True
-
-        except requests.HTTPError as e:
-            if hasattr(e.response, "status_code") and e.response.status_code != 200:
-                _LOGGER.warning(
-                    "%s not successful (%s), retrying with new token, %s retries remaining",
-                    operation_name,
-                    redact_sensitive_text(str(e)),
-                    maxTokenRetries,
-                )
-                return self._make_control_api_call(
-                    data, True, maxTokenRetries - 1, operation_name
-                )
-            _LOGGER.error(
-                "Unable to execute %s: %s",
-                operation_name,
-                redact_sensitive_text(str(e)),
-            )
-            return False
-        except SemsAuthExpiredError:
-            return self._make_control_api_call(
-                data, True, maxTokenRetries - 1, operation_name
-            )
-        except SemsRateLimitedError as exception:
-            _LOGGER.warning(
-                "Unable to execute %s: %s",
-                operation_name,
-                redact_sensitive_text(str(exception)),
-            )
-            return False
-        except (requests.RequestException, ValueError, KeyError) as exception:
-            _LOGGER.error(
-                "Unable to execute %s: %s",
-                operation_name,
-                redact_sensitive_text(str(exception)),
-            )
-            return False
-
     @staticmethod
     def _find_control_function(
         function_menus: dict[str, Any],
@@ -3630,71 +3536,66 @@ class SemsApi:
         renewToken: bool = False,
         maxTokenRetries: int = 2,
     ) -> None:
-        """Change inverter status through SEMS+ Web, falling back to legacy API."""
+        """Change inverter status through the SEMS+ Web control API."""
         web_status = str(status)
         web_function_names = {
             "1": "restart",
             "2": "shutdown",
             "4": "start_up",
         }
-        if plant_id is not None and device_name is not None:
-            function_name = web_function_names.get(web_status)
-            if function_name is not None:
-                web_succeeded, restart_action_discovered = self._try_web_change_status(
-                    inverterSn,
-                    plant_id,
-                    device_name,
-                    function_name,
-                    renewToken,
-                    maxTokenRetries,
-                )
-                if web_succeeded:
-                    return
-                if web_status == "1" and not restart_action_discovered:
-                    _LOGGER.warning(
-                        "SEMS+ Web restart command unavailable; trying Start up"
-                    )
-                    start_succeeded, _ = self._try_web_change_status(
-                        inverterSn,
-                        plant_id,
-                        device_name,
-                        "start_up",
-                        renewToken,
-                        maxTokenRetries,
-                    )
-                    if start_succeeded:
-                        return
-                _LOGGER.warning(
-                    "SEMS+ Web inverter status command failed; trying legacy API"
-                )
-
-        data = {
-            "InverterSN": inverterSn,
-            "InverterStatusSettingMark": "1",
-            "InverterStatus": str(status),
-        }
-
-        success = self._make_control_api_call(
-            data,
-            renewToken=renewToken,
-            maxTokenRetries=maxTokenRetries,
-            operation_name="legacy inverter power control API call",
-        )
-
-        if not success:
-            action = {"2": "stop", "4": "start"}.get(str(status), "control")
-            device = redact_value(device_name or inverterSn)
-            serial = redact_value(inverterSn)
-            station = f" at station {redact_value(plant_id)}" if plant_id else ""
-            message = (
-                f"Unable to {action} inverter {device} "
-                f"(serial {serial}){station}. SEMS+ Web control was rejected "
-                "and the legacy control request also failed. Verify that the "
-                "GoodWe account has remote-control permission and re-register "
-                "the integration with that account."
+        if plant_id is None or device_name is None:
+            raise exceptions.HomeAssistantError(
+                "Unable to control inverter: station and device context are unavailable"
             )
-            _LOGGER.error("%s", message)
-            raise exceptions.HomeAssistantError(message)
+
+        function_name = web_function_names.get(web_status)
+        if function_name is None:
+            action = {"2": "stop", "4": "start"}.get(web_status, "control")
+            device = redact_value(device_name)
+            serial = redact_value(inverterSn)
+            station = redact_value(plant_id)
+            raise exceptions.HomeAssistantError(
+                f"Unable to {action} inverter {device} "
+                f"(serial {serial}) at station {station}: "
+                "unsupported inverter status command"
+            )
+
+        web_succeeded, restart_action_discovered = self._try_web_change_status(
+            inverterSn,
+            plant_id,
+            device_name,
+            function_name,
+            renewToken,
+            maxTokenRetries,
+        )
+        if web_succeeded:
+            return
+        if web_status == "1" and not restart_action_discovered:
+            _LOGGER.warning("SEMS+ Web restart command unavailable; trying Start up")
+            start_succeeded, _ = self._try_web_change_status(
+                inverterSn,
+                plant_id,
+                device_name,
+                "start_up",
+                renewToken,
+                maxTokenRetries,
+            )
+            if start_succeeded:
+                return
+
+        action = {"2": "stop", "4": "start"}.get(web_status, "control")
+        device = redact_value(device_name)
+        serial = redact_value(inverterSn)
+        station = redact_value(plant_id)
+        message = (
+            f"Unable to {action} inverter {device} "
+            f"(serial {serial}) at station {station}. "
+            "SEMS+ Web control was rejected. Verify that the GoodWe account "
+            "has remote-control permission and re-register the integration "
+            "with that account."
+        )
+        _LOGGER.error("%s", message)
+        raise exceptions.HomeAssistantError(message)
 
 
 class OutOfRetries(exceptions.HomeAssistantError):

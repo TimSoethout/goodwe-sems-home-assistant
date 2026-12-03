@@ -190,7 +190,7 @@ related-device discovery.
 | `getTopTreeByCode`, `getAllDeviceFunctionTabs`, `getDeviceFunctionTabMenus` | `POST /web/sems/sems-remote/api/v2/address/remote/getTopTreeByCode`, `getAllDeviceFunctionTabs`, and `getDeviceFunctionTabMenus` | SEMS+ Web token |
 | `getBatteryImmediateChargingStates` | `POST /web/sems/sems-remote/api/v1/address/remote/get-cache-device-function-parameters` | SEMS+ Web token |
 | `setDeviceFunctionParameters` | `POST /web/sems/sems-remote/api/v1/address/remote/setDeviceFunctionParameters` | SEMS+ Web token |
-| `change_status` | Discovered SEMS+ Web `setDeviceFunctionParameters`; legacy `POST /PowerStation/SaveRemoteControlInverter` fallback | SEMS+ Web token or legacy token |
+| `change_status` | Discovered SEMS+ Web `setDeviceFunctionParameters` | SEMS+ Web token |
 
 The `startImmediateCharging`, `stopImmediateCharging`,
 `setImmediateChargingEndSoC`, and `setImmediateChargingChargingPower` methods
