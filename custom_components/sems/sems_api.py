@@ -353,6 +353,7 @@ class _CounterStateReconciler:
                     f"{prefix}Year": counter_periods["eyear"],
                 }
             )
+        current_periods = counter_periods
         counter_periods = {
             key: period for key, period in counter_periods.items() if key in counters
         }
@@ -464,6 +465,13 @@ class _CounterStateReconciler:
         for key, value in previous.items():
             if not key.startswith("_") and key not in counters:
                 if key in _SMART_METER_DAILY_COUNTER_KEYS:
+                    continue
+                if (
+                    key in current_periods
+                    and previous_periods.get(key) != current_periods[key]
+                ):
+                    # A period counter is only valid in the period it was read in;
+                    # never carry yesterday's day, week, month or year into a new one.
                     continue
                 counters[key] = value
 
