@@ -9,6 +9,7 @@ from custom_components.sems.sems_api import (
     OutOfRetries,
     SemsApi,
     SemsRateLimitedError,
+    _CounterStateReconciler,
 )
 
 
@@ -422,3 +423,71 @@ class TestSemsApiTelecounting:
         """Every failed group leaves counters unavailable on a cold start."""
         with pytest.raises(OutOfRetries):
             self.api.getWebInverterTelecounting("station", "SN1")
+
+
+class TestCounterCarryOver:
+    """A failed group may reuse the last value only inside its own period."""
+
+    @staticmethod
+    def _reconcile(now: datetime, counters: dict, previous: dict) -> dict:
+        return _CounterStateReconciler.reconcile(
+            device_type="INVERTER",
+            serial_number="SN1",
+            now=now,
+            counters=counters,
+            previous=previous,
+        )
+
+    def test_keeps_period_counters_within_the_same_period(self) -> None:
+        """Day, week, month and year values survive a failed group on the same day."""
+        first = self._reconcile(
+            datetime(2026, 11, 20, 12),
+            {"eday": 1.5, "eweek": 10.0, "thismonthetotle": 20.0, "eyear": 30.0},
+            {},
+        )
+        second = self._reconcile(
+            datetime(2026, 11, 20, 12, 5), {"etotal": 101.0}, first.cache_payload
+        )
+        assert second.published == {
+            "eday": 1.5,
+            "eweek": 10.0,
+            "thismonthetotle": 20.0,
+            "eyear": 30.0,
+            "etotal": 101.0,
+        }
+
+    def test_drops_period_counters_after_the_period_rolls_over(self) -> None:
+        """Yesterday's day value is not published as today's when its group fails."""
+        first = self._reconcile(
+            datetime(2026, 11, 20, 12),
+            {"eday": 9.0, "eweek": 10.0, "thismonthetotle": 20.0, "etotal": 100.0},
+            {},
+        )
+        # The next day, in the same ISO week and month: only the day counter changes.
+        second = self._reconcile(
+            datetime(2026, 11, 21, 8), {"etotal": 101.0}, first.cache_payload
+        )
+        assert "eday" not in second.published
+        assert second.published["eweek"] == 10.0
+        assert second.published["thismonthetotle"] == 20.0
+        assert second.published["etotal"] == 101.0
+
+    def test_drops_week_month_and_year_counters_after_their_rollover(self) -> None:
+        """A new month and year drop the old month and year values too."""
+        first = self._reconcile(
+            datetime(2026, 12, 31, 12),
+            {"eweek": 10.0, "thismonthetotle": 20.0, "eyear": 30.0, "etotal": 100.0},
+            {},
+        )
+        second = self._reconcile(
+            datetime(2027, 1, 4, 8), {"etotal": 101.0}, first.cache_payload
+        )
+        assert second.published == {"etotal": 101.0}
+
+    def test_lifetime_counter_is_carried_across_periods(self) -> None:
+        """Lifetime counters have no period, so a failed group keeps them."""
+        first = self._reconcile(datetime(2026, 11, 20, 12), {"etotal": 100.0}, {})
+        second = self._reconcile(
+            datetime(2026, 11, 21, 8), {"eday": 0.1}, first.cache_payload
+        )
+        assert second.published["etotal"] == 100.0
