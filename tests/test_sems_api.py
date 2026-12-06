@@ -2754,6 +2754,59 @@ class TestSemsApi:
 
         assert getattr(self.api, method_name)("station", "SN1") == {}
 
+    @patch.object(SemsApi, "_make_api_call")
+    def test_get_web_inverter_devices_keeps_micro_inverters(self, mock_api_call):
+        """Micro inverters are discovered like regular inverters."""
+        mock_api_call.return_value = {
+            "deviceDetailList": [
+                {
+                    "deviceType": "MICRO_INVERTER",
+                    "statusDetailList": [
+                        {
+                            "status": 5,
+                            "snList": ["MICRO1", "MICRO2"],
+                            "detailMap": {
+                                "MICRO1": {"name": "Device 1"},
+                                "MICRO2": {"name": "Device 2"},
+                            },
+                        }
+                    ],
+                }
+            ]
+        }
+
+        assert self.api.getWebInverterDevices("station") == [
+            {"name": "Device 1", "deviceType": "MICRO_INVERTER", "status": 5},
+            {"name": "Device 2", "deviceType": "MICRO_INVERTER", "status": 5},
+        ]
+
+    @patch.object(SemsApi, "getWebInverterTelecounting", return_value={})
+    @patch.object(SemsApi, "_get_web_energy_statistics", return_value=None)
+    @patch.object(SemsApi, "getWebStationFlow", return_value={})
+    @patch.object(SemsApi, "getWebInverterTelemetry", return_value={"pac": 120})
+    @patch.object(SemsApi, "getWebInverterDevices")
+    def test_get_web_data_exposes_micro_inverters(
+        self,
+        mock_devices,
+        mock_telemetry,
+        mock_flow,
+        mock_statistics,
+        mock_telecounting,
+    ):
+        """Micro inverters become inverter entries with their own device type."""
+        mock_devices.return_value = [
+            {"sn": "MICRO1", "name": "Device 1", "deviceType": "MICRO_INVERTER"}
+        ]
+
+        inverters = self.api.getWebData("station")["inverter"]
+
+        assert [i["invert_full"]["sn"] for i in inverters] == ["MICRO1"]
+        assert inverters[0]["invert_full"]["deviceType"] == "MICRO_INVERTER"
+        assert inverters[0]["invert_full"]["pac"] == 120
+        mock_telemetry.assert_called_once_with(
+            "station", "MICRO1", False, 2, device_type="MICRO_INVERTER"
+        )
+
     @patch.object(SemsApi, "_make_api_call", return_value=[])
     def test_get_web_data_uses_discovered_device_type(self, mock_api_call):
         """Test cabinet telemetry and telecounting use the discovered type."""

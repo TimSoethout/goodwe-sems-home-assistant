@@ -45,6 +45,7 @@ OLD_LOGIN_URL = "https://www.semsportal.com/api/v3/Common/CrossLogin"
 NEW_LOGIN_URL = "https://semsplus.goodwe.com/web/sems/sems-user/api/v1/auth/cross-login"
 _SUPPORTED_WEB_DEVICE_TYPES = {
     "INVERTER",
+    "MICRO_INVERTER",
     "SMART_METER",
     "ENERGY_STORAGE_INTEGRATED_CABINET",
     "BATTERY_RACK",
@@ -53,12 +54,14 @@ _SUPPORTED_WEB_DEVICE_TYPES = {
 }
 _WEB_INVERTER_ENTITY_TYPES = {
     "INVERTER",
+    "MICRO_INVERTER",
     "ENERGY_STORAGE_INTEGRATED_CABINET",
     "BATTERY_RACK",
     "DONGLE",
 }
 _WEB_REAL_INVERTER_TYPES = {
     "INVERTER",
+    "MICRO_INVERTER",
     "ENERGY_STORAGE_INTEGRATED_CABINET",
 }
 _WEB_STATISTICS_KEY_MAP = {
@@ -2025,6 +2028,7 @@ class SemsApi:
         device_data.setdefault("powerstation_id", power_station_id)
         if "model_type" not in device_data and device_type in (
             "INVERTER",
+            "MICRO_INVERTER",
             "ENERGY_STORAGE_INTEGRATED_CABINET",
             "BATTERY_RACK",
         ):
