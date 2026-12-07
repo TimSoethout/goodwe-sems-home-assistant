@@ -2218,6 +2218,7 @@ class TestSemsApi:
         assert self.api.getWebInverterDevices("station") == [
             {
                 "name": "Inverter",
+                "sn": "INV2",
                 "deviceType": "INVERTER",
                 "status": 1,
             }
@@ -2753,6 +2754,76 @@ class TestSemsApi:
         mock_now.return_value = datetime(2026, 1, 15, 12)
 
         assert getattr(self.api, method_name)("station", "SN1") == {}
+
+    @patch.object(SemsApi, "_make_api_call")
+    def test_get_web_inverter_devices_keeps_micro_inverters(self, mock_api_call):
+        """Micro inverters are discovered like regular inverters."""
+        with (API_EXAMPLES_DIR / "micro_inverter_all_status_issue_275.json").open(
+            encoding="utf-8"
+        ) as file:
+            mock_api_call.return_value = json.load(file)["data"]
+
+        assert self.api.getWebInverterDevices("station") == [
+            {
+                "name": "<micro_inverter_name_1>",
+                "deviceType": "MICRO_INVERTER",
+                "status": 5,
+                "isHems": False,
+                "sn": "<micro_inverter_sn_1>",
+            },
+            {
+                "name": "<micro_inverter_name_2>",
+                "deviceType": "MICRO_INVERTER",
+                "status": 5,
+                "isHems": False,
+                "sn": "<micro_inverter_sn_2>",
+            },
+        ]
+
+    @patch.object(SemsApi, "getWebInverterTelecounting", return_value={})
+    @patch.object(SemsApi, "_get_web_energy_statistics", return_value=None)
+    @patch.object(SemsApi, "getWebStationFlow", return_value={})
+    @patch.object(SemsApi, "getWebInverterTelemetry", return_value={"pac": 120})
+    def test_get_web_data_exposes_micro_inverters(
+        self,
+        mock_telemetry,
+        mock_flow,
+        mock_statistics,
+        mock_telecounting,
+    ):
+        """Micro inverters become inverter entries with their own device type."""
+        with (API_EXAMPLES_DIR / "micro_inverter_all_status_issue_275.json").open(
+            encoding="utf-8"
+        ) as file:
+            captured_devices = json.load(file)["data"]
+
+        with patch.object(SemsApi, "_make_api_call", return_value=captured_devices):
+            inverters = self.api.getWebData("station")["inverter"]
+
+        assert [i["invert_full"]["sn"] for i in inverters] == [
+            "<micro_inverter_sn_1>",
+            "<micro_inverter_sn_2>",
+        ]
+        assert all(
+            i["invert_full"]["deviceType"] == "MICRO_INVERTER" for i in inverters
+        )
+        assert all(i["invert_full"]["pac"] == 120 for i in inverters)
+        assert mock_telemetry.call_args_list == [
+            call(
+                "station",
+                "<micro_inverter_sn_1>",
+                False,
+                2,
+                device_type="MICRO_INVERTER",
+            ),
+            call(
+                "station",
+                "<micro_inverter_sn_2>",
+                False,
+                2,
+                device_type="MICRO_INVERTER",
+            ),
+        ]
 
     @patch.object(SemsApi, "_make_api_call", return_value=[])
     def test_get_web_data_uses_discovered_device_type(self, mock_api_call):
