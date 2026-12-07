@@ -209,3 +209,4 @@ def test_sems_data_accepts_typed_and_malformed_optional_records() -> None:
     assert empty.battery("INV1", "cabinet") is None
     assert empty.immediate_charging_state("INV1") is None
     assert empty.ev_charger("EV1") is None
+    assert empty.value_at(["INV1", "status"]) is None
