@@ -26,6 +26,7 @@ from custom_components.sems.ev_charger import (
     EvChargerPowerSensor,
     EvChargerSessionSensor,
     EvChargerStatusSensor,
+    _source_unavailable_retains_entity,
     ev_charger_sensors,
 )
 from custom_components.sems.models import EvChargerRecord
@@ -557,6 +558,18 @@ def _coordinator(charger: dict) -> SimpleNamespace:
     )
 
 
+def test_source_unavailable_retains_entity_legacy_dicts():
+    """Test reconciliation compatibility branches for dict-shaped chargers."""
+    coordinator = _coordinator({"unavailable_sources": {"last_charge"}})
+    status = EvChargerStatusSensor(coordinator, CHARGER_SN)
+    assert _source_unavailable_retains_entity(coordinator, status)
+
+    invalid_coordinator = _coordinator({"unavailable_sources": ["last_charge"]})
+    invalid_status = EvChargerStatusSensor(invalid_coordinator, CHARGER_SN)
+    assert not _source_unavailable_retains_entity(invalid_coordinator, invalid_status)
+    assert not _source_unavailable_retains_entity(invalid_coordinator, object())
+
+
 def test_ev_charger_entities_handle_missing_and_invalid_values():
     """Test entities report unknown instead of failing on bad SEMS+ data."""
     coordinator = _coordinator(
@@ -578,6 +591,8 @@ def test_ev_charger_entities_handle_missing_and_invalid_values():
     factor = EvChargerFactorSensor(coordinator, CHARGER_SN, "firmware", {"unit": "rpm"})
     assert factor.native_value is None
     assert factor.native_unit_of_measurement == "rpm"
+    assert factor.device_class is None
+    assert factor.state_class is None
     assert EvChargerConfigSwitch(coordinator, CHARGER_SN, "dynamicLoad").is_on is None
     number = EvChargerConfigNumber(coordinator, CHARGER_SN, "ratedMaxiChargePower")
     assert number.native_value is None
