@@ -15,6 +15,15 @@
         "data": {
           "password": "[%key:common::config_flow::data::password%]"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigure GoodWe SEMS",
+        "description": "Update the account credentials and power station for this entry.",
+        "data": {
+          "username": "[%key:common::config_flow::data::username%]",
+          "password": "[%key:common::config_flow::data::password%]",
+          "powerstation_id": "Power Station ID"
+        }
       }
     },
     "error": {
@@ -22,11 +31,14 @@
       "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
       "unknown": "[%key:common::config_flow::error::unknown%]",
       "no_stations_found": "No power stations found for this account",
+      "station_not_available": "The selected power station is not available for this account",
+      "station_already_configured": "The selected power station is already configured",
       "rate_limited": "SEMS is limiting requests from this account. Try again in {retry_after} seconds."
     },
     "abort": {
       "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
-      "reauth_successful": "[%key:common::config_flow::abort::reauth_successful%]"
+      "reauth_successful": "[%key:common::config_flow::abort::reauth_successful%]",
+      "reconfigure_successful": "Account and power station updated"
     }
   },
   "entity": {

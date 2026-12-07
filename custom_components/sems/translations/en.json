@@ -2,13 +2,16 @@
     "config": {
         "abort": {
             "already_configured": "Device is already configured",
-            "reauth_successful": "Re-authentication was successful"
+            "reauth_successful": "Re-authentication was successful",
+            "reconfigure_successful": "Account and power station updated"
         },
         "error": {
             "cannot_connect": "Failed to connect",
             "invalid_auth": "Invalid authentication",
             "unknown": "Unexpected error",
             "no_stations_found": "No power stations found for this account",
+            "station_not_available": "The selected power station is not available for this account",
+            "station_already_configured": "The selected power station is already configured",
             "rate_limited": "SEMS is limiting requests from this account. Try again in {retry_after} seconds."
         },
         "step": {
@@ -24,6 +27,15 @@
                 "description": "SEMS rejected the credentials for {username}. Enter the current password; all stations of this account are updated.",
                 "data": {
                     "password": "Password"
+                }
+            },
+            "reconfigure": {
+                "title": "Reconfigure GoodWe SEMS",
+                "description": "Update the account credentials and power station for this entry.",
+                "data": {
+                    "username": "Username",
+                    "password": "Password",
+                    "powerstation_id": "Power Station ID"
                 }
             }
         }

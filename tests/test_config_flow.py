@@ -17,6 +17,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.sems import async_migrate_entry
 from custom_components.sems.config_flow import (
     CannotConnect,
+    InvalidAuth,
     _normalize_station_ids,
     validate_credentials,
 )
@@ -571,3 +572,258 @@ async def test_reauth_handles_connection_and_unexpected_errors(
     assert result["step_id"] == "reauth_confirm"
     mock_close.assert_called_once()
     assert result["errors"]["base"] == expected_error
+
+
+async def test_reconfigure_updates_account_and_station(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    mock_setup_entry,
+) -> None:
+    """Reconfigure validates credentials and updates the selected station."""
+    del enable_custom_integrations
+    second_entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_2,
+        title=f"Inverter {MOCK_STATION_ID_2}",
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_2,
+        },
+    )
+    second_entry.add_to_hass(hass)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_1,
+        title=f"Inverter {MOCK_STATION_ID_1}",
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reconfigure_flow(hass)
+    assert result["type"] == FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+
+    with (
+        patch(
+            "custom_components.sems.sems_api.SemsApi.test_authentication",
+            return_value=True,
+        ),
+        patch(
+            "custom_components.sems.sems_api.SemsApi.getPowerStationIds",
+            return_value=[MOCK_STATION_ID_1],
+        ),
+        patch("custom_components.sems.sems_api.SemsApi.close") as mock_close,
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "new@example.com",
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_1,
+            },
+        )
+
+    assert result["type"] == FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.unique_id == MOCK_STATION_ID_1
+    assert entry.title == f"Inverter {MOCK_STATION_ID_1}"
+    assert entry.data[CONF_USERNAME] == "new@example.com"
+    assert entry.data[CONF_PASSWORD] == "new_password"
+    assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
+    assert second_entry.data[CONF_USERNAME] == "new@example.com"
+    assert second_entry.data[CONF_PASSWORD] == "new_password"
+    mock_close.assert_called_once()
+
+
+async def test_reconfigure_rejects_station_not_in_account(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+) -> None:
+    """Reconfigure rejects a station the validated account cannot use."""
+    del enable_custom_integrations
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_1,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reconfigure_flow(hass)
+    with (
+        patch(
+            "custom_components.sems.sems_api.SemsApi.test_authentication",
+            return_value=True,
+        ),
+        patch(
+            "custom_components.sems.sems_api.SemsApi.getPowerStationIds",
+            return_value=[MOCK_STATION_ID_1],
+        ),
+        patch("custom_components.sems.sems_api.SemsApi.close"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: MOCK_USERNAME,
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_2,
+            },
+        )
+
+    assert result["type"] == FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+    assert result["errors"]["base"] == "station_not_available"
+
+
+async def test_reconfigure_rejects_no_stations(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+) -> None:
+    """Reconfigure reports accounts that have no discovered stations."""
+    del enable_custom_integrations
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_1,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+
+    with (
+        patch(
+            "custom_components.sems.sems_api.SemsApi.test_authentication",
+            return_value=True,
+        ),
+        patch(
+            "custom_components.sems.sems_api.SemsApi.getPowerStationIds",
+            return_value=[],
+        ),
+        patch("custom_components.sems.sems_api.SemsApi.close"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: MOCK_USERNAME,
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_1,
+            },
+        )
+
+    assert result["type"] == FlowResultType.FORM
+    assert result["errors"]["base"] == "no_stations_found"
+
+
+async def test_reconfigure_rejects_duplicate_station(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+) -> None:
+    """Reconfigure rejects a station already owned by another entry."""
+    del enable_custom_integrations
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_1,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+    duplicate = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_2,
+        data={
+            CONF_USERNAME: "other@example.com",
+            CONF_PASSWORD: "other_password",
+            CONF_STATION_ID: MOCK_STATION_ID_2,
+        },
+    )
+    duplicate.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+
+    with (
+        patch(
+            "custom_components.sems.sems_api.SemsApi.test_authentication",
+            return_value=True,
+        ),
+        patch(
+            "custom_components.sems.sems_api.SemsApi.getPowerStationIds",
+            return_value=[MOCK_STATION_ID_2],
+        ),
+        patch("custom_components.sems.sems_api.SemsApi.close"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "new@example.com",
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_2,
+            },
+        )
+
+    assert result["type"] == FlowResultType.FORM
+    assert result["errors"]["base"] == "station_already_configured"
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_error"),
+    [
+        (CannotConnect("offline"), "cannot_connect"),
+        (InvalidAuth("rejected"), "invalid_auth"),
+        (SemsRateLimitedError(retry_after=90), "rate_limited"),
+        (HomeAssistantError("failed"), "cannot_connect"),
+        (RuntimeError("unexpected"), "unknown"),
+    ],
+)
+async def test_reconfigure_handles_validation_errors(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    error: Exception,
+    expected_error: str,
+) -> None:
+    """Reconfigure surfaces validation failures without changing the entry."""
+    del enable_custom_integrations
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_1,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+
+    with (
+        patch(
+            "custom_components.sems.sems_api.SemsApi.test_authentication",
+            side_effect=error,
+        ),
+        patch("custom_components.sems.sems_api.SemsApi.close") as mock_close,
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: MOCK_USERNAME,
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_1,
+            },
+        )
+
+    assert result["type"] == FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+    assert result["errors"]["base"] == expected_error
+    mock_close.assert_called_once()

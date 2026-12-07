@@ -20,6 +20,8 @@ from .models import BatteryFunction, InverterRecord
 
 type SetBatteryValueMethod = Callable[[str, str, str, int, str, str], None]
 
+PARALLEL_UPDATES = 1
+
 
 class SemsBatteryNumber(CoordinatorEntity[SemsCoordinator], NumberEntity):
     """Number controlling a battery immediate-charging setting."""
