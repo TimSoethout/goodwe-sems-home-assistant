@@ -569,6 +569,12 @@ def test_source_unavailable_retains_entity_legacy_dicts():
     assert not _source_unavailable_retains_entity(invalid_coordinator, invalid_status)
     assert not _source_unavailable_retains_entity(invalid_coordinator, object())
 
+    other_source_coordinator = _coordinator({"unavailable_sources": {"telemetry"}})
+    other_source_status = EvChargerStatusSensor(other_source_coordinator, CHARGER_SN)
+    assert not _source_unavailable_retains_entity(
+        other_source_coordinator, other_source_status
+    )
+
 
 def test_ev_charger_entities_handle_missing_and_invalid_values():
     """Test entities report unknown instead of failing on bad SEMS+ data."""
