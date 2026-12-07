@@ -585,6 +585,14 @@ def test_ev_charger_entities_handle_missing_and_invalid_values():
     assert (number.native_min_value, number.native_max_value) == (4.2, 22.0)
 
 
+def test_ev_charger_status_without_work_status():
+    """Test missing charger work status remains unknown."""
+    coordinator = _coordinator({"charge_log": {}})
+
+    assert EvChargerStatusSensor(coordinator, CHARGER_SN).native_value is None
+    assert EvChargerChargingSwitch(coordinator, CHARGER_SN).is_on is None
+
+
 def test_ev_charger_config_number_ranges():
     """Test number ranges follow the charger's rated power and SEMS ranges."""
     coordinator = _coordinator(

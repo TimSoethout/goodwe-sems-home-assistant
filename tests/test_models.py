@@ -173,6 +173,26 @@ def test_sems_data_accepts_typed_and_malformed_optional_records() -> None:
     assert data.ev_charger("EV1") is charger
     assert data.value_at(["INV1", "status"]) == 1
     assert data.value_at(["INV1", "more_batterys", "0", "soc"]) is None
+    assert data.value_at(["INV1", "status", "extra"]) is None
+
+    typed_battery_functions = SemsData(
+        inverters={},
+        batteries={
+            "INV1": {
+                "cabinet": {
+                    "name": "BAT1",
+                    "functions": {
+                        "immediate_charge": BatteryFunction(
+                            address="40330", id="80017"
+                        )
+                    },
+                }
+            }
+        },
+    )
+    battery = typed_battery_functions.battery("INV1", "cabinet")
+    assert battery is not None
+    assert battery.functions["immediate_charge"].address == "40330"
 
     malformed = SemsData(
         inverters={"BAD": object()},  # type: ignore[dict-item]
@@ -184,3 +204,8 @@ def test_sems_data_accepts_typed_and_malformed_optional_records() -> None:
     assert malformed.battery("INV1", "bad") is None
     assert malformed.immediate_charging_state("INV1") is None
     assert malformed.ev_charger("EV1") is None
+
+    empty = SemsData(inverters={})
+    assert empty.battery("INV1", "cabinet") is None
+    assert empty.immediate_charging_state("INV1") is None
+    assert empty.ev_charger("EV1") is None
