@@ -5,13 +5,26 @@ This directory contains comprehensive tests for the SEMS API module.
 ## Test Files
 
 - `test_sems_api.py` - Main comprehensive test suite with full coverage of all SEMS API functionality
-- `test_sems_api_clean.py` - Clean integration test suite with realistic JSON data structures
 - `test_sensor_entities.py` - Home Assistant entity tests (config entry + entity registry)
+- `test_ev_charger.py` - EV charger discovery and control tests
+- `test_immediate_charging_entities.py` - Battery immediate-charging entities and control tests
+- `test_sems_api_session.py` - SEMS+ session, retry, caching, and transport tests
+- `test_sems_api_telecounting.py` - SEMS+ telecounting behavior tests
+- `test_config_flow.py` - Config and reauthentication flow tests
+- `test_options_flow.py` - Options flow tests
+- `test_shared_client.py` - Shared account client and normalization tests
+- `test_diagnostics.py` - Diagnostics redaction tests
+- `test_models.py` - Typed API record tests
+- `test_device.py` - Device information and grouping tests
+- `test_non_inverter_devices.py` - Dongle and battery-rack discovery tests
+- `test_homekit_station_scope.py` - Station-scoped HomeKit migration tests
 - `test_api_example_index.py` - Validates the shared API-example catalog and fixture files
 - `test_openapi_spec.py` - Validates the observed OpenAPI document and linked fixtures
+- `test_devcontainer_onboarding.py` - Development-container setup tests
+- `test_release_scripts.py` - Release script offline behavior tests
 - `fixtures.py` - Anonymized SEMS API response data for test fixtures
 - `__init__.py` - Package initialization for tests
-- `requirements.txt` - Test dependencies
+- `../requirements.test.txt` - Test dependencies
 
 ## Running Tests
 

@@ -327,15 +327,3 @@ def parse_battery_functions(
                 functions=supported,
             )
     return batteries or None
-
-
-# Compatibility names for callers that used the helpers before extraction.
-_normalize_energy_statistics_charts = normalize_energy_statistics_charts
-_normalize_unavailable_sources = normalize_unavailable_sources
-_normalize_inverters = normalize_inverters
-_normalize_cabinet_index = normalize_cabinet_index
-_normalize_battery_cabinets = normalize_battery_cabinets
-_normalize_homekit = normalize_homekit
-_normalize_station_data = normalize_station_data
-_parse_battery_menu = parse_battery_menu
-_parse_battery_functions = parse_battery_functions

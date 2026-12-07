@@ -33,7 +33,7 @@
 
 ## External integrations
 - The SEMS API client in [custom_components/sems/sems_api.py](custom_components/sems/sems_api.py) is synchronous `requests` and handles token retry logic internally; all calls should go through `hass.async_add_executor_job()`.
-- Control commands use an undocumented SEMS endpoint (`SaveRemoteControlInverter`), so keep the request format intact and let `_make_control_api_call()` handle retries.
+- Control commands use the undocumented SEMS+ Web `/sems-remote/api/v1/address/remote/setDeviceFunctionParameters` endpoint; keep the request format intact and let `SemsApi.setDeviceFunctionParameters()` handle retries.
 
 ## Developer workflows
 - Git/worktree safety: treat worktrees as shared resources; never prune, remove, repair, switch, stash, or clear operation state unless the user explicitly requests it and identifies the repository/worktree.
