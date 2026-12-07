@@ -23,11 +23,6 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import async_get_platforms
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.sems import (
-    SemsData,
-    SemsDataUpdateCoordinator,
-    _normalize_energy_statistics_charts,
-)
 from custom_components.sems.api.web_adapter import normalize_battery_rack
 from custom_components.sems.const import (
     CONF_STATION_ID,
@@ -35,6 +30,9 @@ from custom_components.sems.const import (
     GOODWE_SPELLING,
     homekit_station_serial,
 )
+from custom_components.sems.coordinator import SemsDataUpdateCoordinator
+from custom_components.sems.models import SemsData
+from custom_components.sems.normalization import normalize_energy_statistics_charts
 from custom_components.sems.sems_api import SemsApi
 from custom_components.sems.sensor import (
     SemsInverterSensor,
@@ -76,7 +74,7 @@ def test_normalize_energy_statistics_charts_wh_values() -> None:
         "contributingRate": 0.5,
     }
 
-    normalized = _normalize_energy_statistics_charts(charts, 3.0)
+    normalized = normalize_energy_statistics_charts(charts, 3.0)
 
     assert normalized["sum"] == 40.6334
     assert normalized["consumptionOfLoad"] == 40.6334
@@ -89,7 +87,7 @@ def test_normalize_energy_statistics_charts_preserves_large_kwh_values() -> None
     """Do not convert values that are plausible for the station capacity."""
     charts = {"sum": 40633.4}
 
-    normalized = _normalize_energy_statistics_charts(charts, 2000.0)
+    normalized = normalize_energy_statistics_charts(charts, 2000.0)
 
     assert normalized == charts
 
@@ -101,7 +99,7 @@ def test_normalize_energy_statistics_charts_without_capacity(
     """Leave chart values intact when capacity cannot establish their unit."""
     charts = {"sum": 40633.4}
 
-    normalized = _normalize_energy_statistics_charts(charts, capacity)
+    normalized = normalize_energy_statistics_charts(charts, capacity)
 
     assert normalized == charts
     assert normalized is not charts
