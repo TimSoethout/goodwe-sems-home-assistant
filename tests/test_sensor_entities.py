@@ -1117,11 +1117,11 @@ async def test_reported_direct_battery_racks_reach_unavailable_sensors(
     racks = {
         serial_number: device
         for serial_number, device in coordinator_data.inverters.items()
-        if device["deviceType"] == "BATTERY_RACK"
+        if device.device_type == "BATTERY_RACK"
     }
     assert len(racks) == 6
-    assert all(device["battery_count"] == 1 for device in racks.values())
-    assert all(len(device["more_batterys"]) == 1 for device in racks.values())
+    assert all(device.battery_count == 1 for device in racks.values())
+    assert all(device.battery(0) is not None for device in racks.values())
 
     entity_registry = er.async_get(hass)
     for serial_number in racks:
