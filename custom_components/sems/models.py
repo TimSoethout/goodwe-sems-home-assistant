@@ -1,5 +1,6 @@
-"""Typed domain and adapter records for the SEMS integration."""
+"""Typed runtime records for the SEMS integration."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -46,16 +47,291 @@ class BatteryCabinet:
 
 
 @dataclass(frozen=True, slots=True)
+class InverterRecord:
+    """Typed access to one inverter and its mutable API payload."""
+
+    serial_number: str
+    payload: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_payload(
+        cls, serial_number: str, payload: Mapping[str, Any]
+    ) -> InverterRecord:
+        return cls(serial_number=serial_number, payload=dict(payload))
+
+    @property
+    def name(self) -> str:
+        value = self.payload.get("name")
+        return value if isinstance(value, str) else self.serial_number
+
+    @property
+    def device_type(self) -> str | None:
+        value = self.payload.get("deviceType")
+        return value if isinstance(value, str) else None
+
+    @property
+    def firmware_version(self) -> Any:
+        return self.payload.get("firmwareversion")
+
+    @property
+    def model_type(self) -> Any:
+        return self.payload.get("model_type")
+
+    @property
+    def status(self) -> Any:
+        return self.payload.get("status")
+
+    @property
+    def battery_count(self) -> int | None:
+        value = self.payload.get("battery_count")
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def value(self, key: str, default: Any = None) -> Any:
+        return self.payload.get(key, default)
+
+    def battery(self, index: int) -> dict[str, Any] | None:
+        batteries = self.payload.get("more_batterys")
+        if not isinstance(batteries, list) or index < 0 or index >= len(batteries):
+            return None
+        battery = batteries[index]
+        return battery if isinstance(battery, dict) else None
+
+    def as_dict(self) -> dict[str, Any]:
+        return dict(self.payload)
+
+
+@dataclass(frozen=True, slots=True)
+class BatteryFunction:
+    """One supported battery control function."""
+
+    address: Any = None
+    id: Any = None
+
+
+@dataclass(frozen=True, slots=True)
+class BatteryRecord:
+    """One normalized battery capability record."""
+
+    name: str
+    functions: dict[str, BatteryFunction] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class ImmediateChargingState:
+    """Immediate-battery-charging state."""
+
+    enabled: bool = False
+    end_charge_soc: Any = 0
+    charging_power: Any = 0
+
+
+@dataclass(frozen=True, slots=True)
+class HomeKitRecord:
+    """HomeKit/power-flow payload and its typed identity."""
+
+    serial_number: str | None
+    payload: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> HomeKitRecord:
+        serial_number = payload.get("sn")
+        return cls(
+            serial_number=(serial_number if isinstance(serial_number, str) else None),
+            payload=dict(payload),
+        )
+
+    @property
+    def is_sems_plus_flow(self) -> bool:
+        return bool(self.payload.get("isSemsPlusFlow"))
+
+    @property
+    def grid_status(self) -> Any:
+        return self.payload.get("gridStatus")
+
+    @property
+    def load_status(self) -> Any:
+        return self.payload.get("loadStatus")
+
+    def value(self, key: str, default: Any = None) -> Any:
+        return self.payload.get(key, default)
+
+    def as_dict(self) -> dict[str, Any]:
+        return dict(self.payload)
+
+
+@dataclass(frozen=True, slots=True)
+class EvChargerRecord:
+    """Typed EV charger runtime data."""
+
+    serial_number: str
+    name: str
+    subtype: Any = None
+    mode_info: dict[str, Any] = field(default_factory=dict)
+    detail: dict[str, Any] = field(default_factory=dict)
+    charge_log: dict[str, Any] = field(default_factory=dict)
+    factors: dict[str, dict[str, Any]] = field(default_factory=dict)
+    unavailable_sources: set[str] = field(default_factory=set)
+    charging_power: Any = None
+    payload: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_payload(
+        cls, serial_number: str, payload: Mapping[str, Any]
+    ) -> EvChargerRecord:
+        name = payload.get("name")
+        mode_info = payload.get("mode_info")
+        detail = payload.get("detail")
+        charge_log = payload.get("charge_log")
+        factors = payload.get("factors")
+        unavailable = payload.get("unavailable_sources")
+        payload_dict = dict(payload)
+        return cls(
+            serial_number=serial_number,
+            name=name if isinstance(name, str) else serial_number,
+            subtype=payload.get("subtype"),
+            mode_info=mode_info if isinstance(mode_info, dict) else {},
+            detail=detail if isinstance(detail, dict) else {},
+            charge_log=charge_log if isinstance(charge_log, dict) else {},
+            factors=factors if isinstance(factors, dict) else {},
+            unavailable_sources=(
+                unavailable if isinstance(unavailable, set) else set()
+            ),
+            charging_power=payload.get("charging_power"),
+            payload=payload_dict,
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return dict(self.payload)
+
+
+@dataclass(frozen=True, slots=True)
 class SemsData:
     """Runtime SEMS data returned by the coordinator."""
 
-    inverters: dict[str, dict[str, Any]]
-    batteries: dict[str, dict[str, dict[str, Any]]] | None = None
+    inverters: dict[str, InverterRecord]
+    batteries: dict[str, dict[str, BatteryRecord]] | None = None
     battery_cabinets: tuple[BatteryCabinet, ...] = ()
     battery_storage_supported: bool = False
-    immediate_charging: dict[str, dict[str, Any]] | None = None
-    homekit: dict[str, Any] | None = None
+    immediate_charging: dict[str, ImmediateChargingState] | None = None
+    homekit: HomeKitRecord | None = None
     currency: str | None = None
-    ev_chargers: dict[str, dict[str, Any]] | None = None
+    ev_chargers: dict[str, EvChargerRecord] | None = None
     unavailable_inverter_sources: dict[str, set[str]] = field(default_factory=dict)
     unavailable_homekit_sources: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:  # noqa: C901, PLR0912
+        """Adapt existing mapping-shaped constructor inputs to typed records."""
+        inverters: dict[str, InverterRecord] = {}
+        for serial_number, inverter_record in self.inverters.items():
+            if isinstance(inverter_record, InverterRecord):
+                inverters[serial_number] = inverter_record
+            elif isinstance(inverter_record, Mapping):
+                inverters[serial_number] = InverterRecord.from_payload(
+                    serial_number, inverter_record
+                )
+        object.__setattr__(self, "inverters", inverters)
+
+        if self.batteries is not None:
+            batteries: dict[str, dict[str, BatteryRecord]] = {}
+            for serial_number, cabinet_records in self.batteries.items():
+                normalized: dict[str, BatteryRecord] = {}
+                for cabinet_id, battery_record in cabinet_records.items():
+                    if isinstance(battery_record, BatteryRecord):
+                        normalized[cabinet_id] = battery_record
+                        continue
+                    if not isinstance(battery_record, Mapping):
+                        continue
+                    raw_functions = battery_record.get("functions")
+                    functions: dict[str, BatteryFunction] = {}
+                    if isinstance(raw_functions, Mapping):
+                        for function_name, function in raw_functions.items():
+                            if isinstance(function, BatteryFunction):
+                                functions[str(function_name)] = function
+                            elif isinstance(function, Mapping):
+                                functions[str(function_name)] = BatteryFunction(
+                                    address=function.get("address"),
+                                    id=function.get("id"),
+                                )
+                    name = battery_record.get("name")
+                    normalized[cabinet_id] = BatteryRecord(
+                        name=name if isinstance(name, str) else "",
+                        functions=functions,
+                    )
+                batteries[serial_number] = normalized
+            object.__setattr__(self, "batteries", batteries or None)
+
+        if self.immediate_charging is not None:
+            immediate: dict[str, ImmediateChargingState] = {}
+            for serial_number, state_record in self.immediate_charging.items():
+                if isinstance(state_record, ImmediateChargingState):
+                    immediate[serial_number] = state_record
+                elif isinstance(state_record, Mapping):
+                    immediate[serial_number] = ImmediateChargingState(
+                        enabled=bool(state_record.get("enabled", False)),
+                        end_charge_soc=state_record.get("end_charge_soc", 0),
+                        charging_power=state_record.get("charging_power", 0),
+                    )
+            object.__setattr__(self, "immediate_charging", immediate)
+
+        if isinstance(self.homekit, Mapping):
+            object.__setattr__(
+                self, "homekit", HomeKitRecord.from_payload(self.homekit)
+            )
+
+        if self.ev_chargers is not None:
+            ev_chargers: dict[str, EvChargerRecord] = {}
+            for serial_number, charger_record in self.ev_chargers.items():
+                if isinstance(charger_record, EvChargerRecord):
+                    ev_chargers[serial_number] = charger_record
+                elif isinstance(charger_record, Mapping):
+                    ev_chargers[serial_number] = EvChargerRecord.from_payload(
+                        serial_number, charger_record
+                    )
+            object.__setattr__(self, "ev_chargers", ev_chargers)
+
+    def inverter(self, serial_number: str) -> InverterRecord | None:
+        return self.inverters.get(serial_number)
+
+    def battery(self, serial_number: str, cabinet_id: str) -> BatteryRecord | None:
+        if self.batteries is None:
+            return None
+        return self.batteries.get(serial_number, {}).get(cabinet_id)
+
+    def immediate_charging_state(
+        self, serial_number: str
+    ) -> ImmediateChargingState | None:
+        if self.immediate_charging is None:
+            return None
+        return self.immediate_charging.get(serial_number)
+
+    def ev_charger(self, serial_number: str) -> EvChargerRecord | None:
+        if self.ev_chargers is None:
+            return None
+        return self.ev_chargers.get(serial_number)
+
+    def value_at(self, path: list[str | int]) -> Any:
+        """Resolve a sensor value at a legacy value path."""
+        if not path:
+            return None
+        if len(path) == 1:
+            field = path[0]
+            if isinstance(field, str) and self.homekit is not None:
+                return self.homekit.value(field)
+            return None
+        serial_number = path[0]
+        if not isinstance(serial_number, str):
+            return None
+        inverter = self.inverter(serial_number)
+        if inverter is None:
+            return None
+        if len(path) == 2:
+            field = path[1]
+            return inverter.value(str(field)) if isinstance(field, str) else None
+        if len(path) == 4 and path[1] == "more_batterys":
+            index = path[2]
+            field = path[3]
+            if not isinstance(index, int) or not isinstance(field, str):
+                return None
+            battery = inverter.battery(index)
+            return battery.get(field) if battery is not None else None
+        return None
