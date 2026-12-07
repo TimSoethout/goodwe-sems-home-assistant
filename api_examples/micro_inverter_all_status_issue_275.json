@@ -1,0 +1,43 @@
+{
+  "provenance": "issue_report",
+  "source": "https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/275",
+  "description": "Sanitized micro-inverter discovery response shape reported in issue 275. It is not a raw API capture.",
+  "endpoint": "GET /web/sems-plant/api/stations/device/all-status?stationId=<station_id>",
+  "data": {
+    "total": 2,
+    "deviceDetailList": [
+      {
+        "deviceType": "MICRO_INVERTER",
+        "total": 2,
+        "statusDetailList": [
+          {
+            "status": 5,
+            "total": 2,
+            "snList": [
+              "<micro_inverter_sn_1>",
+              "<micro_inverter_sn_2>"
+            ],
+            "isHemsMap": {
+              "<micro_inverter_sn_1>": false,
+              "<micro_inverter_sn_2>": false
+            },
+            "detailMap": {
+              "<micro_inverter_sn_1>": {
+                "name": "<micro_inverter_name_1>",
+                "deviceType": "MICRO_INVERTER",
+                "status": 5,
+                "isHems": false
+              },
+              "<micro_inverter_sn_2>": {
+                "name": "<micro_inverter_name_2>",
+                "deviceType": "MICRO_INVERTER",
+                "status": 5,
+                "isHems": false
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -22,6 +22,7 @@
     {"path": "api_examples/legacy/multiple_inverters_query_power_station_monitor.json", "provenance": "unverified_capture"},
     {"path": "api_examples/legacy/sydneywonder_get_data.json", "provenance": "unverified_capture"},
     {"path": "api_examples/legacy/sydneywonder_inverters.json", "provenance": "unverified_capture"},
+    {"path": "api_examples/micro_inverter_all_status_issue_275.json", "provenance": "issue_report", "tests": ["tests/test_sems_api.py"]},
     {"path": "api_examples/semsplus_hybrid/all_status.json", "provenance": "api_capture", "tests": ["tests/test_non_inverter_devices.py", "tests/test_sensor_entities.py"]},
     {"path": "api_examples/semsplus_hybrid/battery_system_telemetry.json", "provenance": "api_capture", "tests": ["tests/test_sensor_entities.py"]},
     {"path": "api_examples/semsplus_hybrid/direct_battery_racks_issue_319.json", "provenance": "issue_report", "tests": ["tests/test_sensor_entities.py"]},
