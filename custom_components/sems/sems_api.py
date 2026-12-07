@@ -2745,6 +2745,7 @@ class SemsApi:
                     if isinstance(detail, dict):
                         devices.append(
                             {
+                                "sn": serial_number,
                                 **detail,
                                 "deviceType": device_type,
                                 "status": status_group.get("status"),

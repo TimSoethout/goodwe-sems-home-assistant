@@ -2217,6 +2217,7 @@ class TestSemsApi:
 
         assert self.api.getWebInverterDevices("station") == [
             {
+                "sn": "INV2",
                 "name": "Inverter",
                 "deviceType": "INVERTER",
                 "status": 1,
@@ -2776,8 +2777,18 @@ class TestSemsApi:
         }
 
         assert self.api.getWebInverterDevices("station") == [
-            {"name": "Device 1", "deviceType": "MICRO_INVERTER", "status": 5},
-            {"name": "Device 2", "deviceType": "MICRO_INVERTER", "status": 5},
+            {
+                "sn": "MICRO1",
+                "name": "Device 1",
+                "deviceType": "MICRO_INVERTER",
+                "status": 5,
+            },
+            {
+                "sn": "MICRO2",
+                "name": "Device 2",
+                "deviceType": "MICRO_INVERTER",
+                "status": 5,
+            },
         ]
 
     @patch.object(SemsApi, "getWebInverterTelecounting", return_value={})
