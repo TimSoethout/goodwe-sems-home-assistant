@@ -35,7 +35,10 @@ current user-facing setup and control behavior is documented in
    scan interval. It converts the API response to `SemsData`, indexing
    inverter-like devices by serial number and retaining optional battery,
    immediate-charging, HomeKit/power-flow, EV-charger, currency, and source
-   availability data.
+   availability data. Refresh orchestration lives in
+   `custom_components/sems/coordinator.py`; station payload validation and
+   shape adaptation live in `normalization.py`; typed runtime records live in
+   `models.py`; config-entry and shared-account state live in `runtime.py`.
 4. **Sensor and switch platforms** consume coordinator data. Sensors are
    declared with value paths; controls call `SemsApi` and request a coordinator
    refresh after a successful command.
