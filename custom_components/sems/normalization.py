@@ -17,6 +17,7 @@ from .models import (
     HomeKitRecord,
     InverterRecord,
     SemsData,
+    StationSnapshot,
 )
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
@@ -269,6 +270,19 @@ def normalize_station_data(
         ev_chargers=normalized_ev_chargers,
         unavailable_inverter_sources=unavailable_inverters,
         unavailable_homekit_sources=unavailable_homekit,
+    )
+
+
+def normalize_station_snapshot(
+    data_result: Any,
+    station_id: str,
+    registered_homekit_sn: Callable[[str | None], str | None],
+) -> StationSnapshot:
+    """Build a typed station snapshot while retaining the legacy envelope."""
+    return StationSnapshot.from_payload(
+        data_result,
+        station_id,
+        registered_homekit_sn,
     )
 
 

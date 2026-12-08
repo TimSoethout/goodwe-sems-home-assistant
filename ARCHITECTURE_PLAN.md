@@ -54,6 +54,8 @@ current user-facing setup and control behavior is documented in
   helper modules.
 - Raw, parsed-device, parsed-station, and runtime `SemsData` records establish
   typed boundaries before legacy envelope assembly.
+- `StationSnapshot` establishes a typed station conversion seam while retaining
+  the legacy-compatible station envelope until later call-site migration.
 - Production API constructors prefer the Home Assistant-injected aiohttp
   session; direct/test construction retains the `requests.Session` fallback.
 
