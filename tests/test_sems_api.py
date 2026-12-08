@@ -1194,6 +1194,24 @@ class TestSemsApi:
             self.api._extract_gateway_region("https://eu.semsportal.com/sems") == "eu"
         )
         assert self.api._extract_gateway_region("https://gateway.invalid/api") is None
+        assert (
+            self.api._validated_api_base("https://eu.semsportal.com/api")
+            == "https://eu.semsportal.com/api"
+        )
+
+    def test_authenticated_request_context_rejects_untrusted_api_base(self):
+        """Do not construct requests from an unsupported login API host."""
+        self.api._token = {
+            "token": "test-token",
+            "api": "https://attacker.invalid/api",
+        }
+        with pytest.raises(ValueError, match="unsupported API base"):
+            self.api._get_authenticated_request_context(
+                "/test/endpoint",
+                False,
+                "test API call",
+                token_type="legacy",
+            )
 
     def test_get_login_token_new_success_skips_legacy(self):
         """Test new login success without calling the legacy fallback."""
