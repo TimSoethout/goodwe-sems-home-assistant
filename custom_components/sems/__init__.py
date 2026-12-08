@@ -438,6 +438,47 @@ def _parse_battery_functions(
     return batteries or None
 
 
+_DEFAULT_IMMEDIATE_CHARGING_ADDRESSES = ("47545", "47546", "47603")
+
+
+def _immediate_charging_candidates(
+    cabinets: dict[str, dict[str, Any]],
+) -> list[tuple[tuple[str, str, str], dict[str, str]]]:
+    """Build the immediate-charging state reads from the function menu IDs.
+
+    The function IDs differ between inverter models, so the state read uses the
+    IDs from the battery function menu. One read is built per way of switching
+    the function on or off (``stop_charging``, ``immediate_charge``), each with
+    the end SoC and charging power functions.
+    """
+    candidates: list[tuple[tuple[str, str, str], dict[str, str]]] = []
+    for cabinet in cabinets.values():
+        functions = cabinet.get("functions")
+        if not isinstance(functions, dict):
+            continue
+        for switch_key in ("stop_charging", "immediate_charge"):
+            addresses: list[str] = []
+            addr_func_map: dict[str, str] = {}
+            for key in (switch_key, "end_charge_soc", "bat_immediate_charge_power"):
+                function = functions.get(key)
+                if not isinstance(function, dict):
+                    break
+                address = function.get("address")
+                function_id = function.get("id")
+                if not isinstance(address, str) or not isinstance(function_id, str):
+                    break
+                addresses.append(address)
+                addr_func_map[address] = function_id
+            else:
+                candidate = (
+                    (addresses[0], addresses[1], addresses[2]),
+                    addr_func_map,
+                )
+                if candidate not in candidates:
+                    candidates.append(candidate)
+    return candidates
+
+
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Set up the sems component."""
     return True
@@ -820,23 +861,44 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
             return None
 
         immediate_charging: dict[str, dict[str, Any]] = {}
-        for inverter_sn in batteries:
-            try:
-                immediate_charging_result = await self.hass.async_add_executor_job(
-                    self.sems_api.getBatteryImmediateChargingStates, inverter_sn
+        for inverter_sn, cabinets in batteries.items():
+            state_data: Any = None
+            addresses = _DEFAULT_IMMEDIATE_CHARGING_ADDRESSES
+            # Try the IDs from the inverter's own function menu first, then the
+            # built-in IDs.
+            for candidate in (
+                *_immediate_charging_candidates(cabinets),
+                (addresses, None),
+            ):
+                candidate_addresses, addr_func_map = candidate
+                try:
+                    immediate_charging_result = await self.hass.async_add_executor_job(
+                        partial(
+                            self.sems_api.getBatteryImmediateChargingStates,
+                            inverter_sn,
+                            **(
+                                {"addr_func_map": addr_func_map}
+                                if addr_func_map
+                                else {}
+                            ),
+                        )
+                    )
+                except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
+                    immediate_charging_result = None
+                    _LOGGER.debug(
+                        "Immediate-charging state request failed for %s (%s)",
+                        redact_value(inverter_sn),
+                        type(err).__name__,
+                    )
+                result_data = (
+                    immediate_charging_result.get("data")
+                    if isinstance(immediate_charging_result, dict)
+                    else None
                 )
-            except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
-                immediate_charging_result = None
-                _LOGGER.debug(
-                    "Immediate-charging state request failed for %s (%s)",
-                    redact_value(inverter_sn),
-                    type(err).__name__,
-                )
-            state_data = (
-                immediate_charging_result.get("data")
-                if isinstance(immediate_charging_result, dict)
-                else None
-            )
+                if isinstance(result_data, dict):
+                    state_data = result_data
+                    addresses = candidate_addresses
+                    break
             if not isinstance(state_data, dict):
                 # Leave the inverter out so its entities become unavailable
                 # instead of reporting a disabled function.
@@ -845,10 +907,11 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                     redact_value(inverter_sn),
                 )
                 continue
+            enabled_address, soc_address, power_address = addresses
             immediate_charging[inverter_sn] = {
-                "enabled": bool(state_data.get("47545", 0)),
-                "end_charge_soc": state_data.get("47546", 0),
-                "charging_power": state_data.get("47603", 0),
+                "enabled": bool(state_data.get(enabled_address, 0)),
+                "end_charge_soc": state_data.get(soc_address, 0),
+                "charging_power": state_data.get(power_address, 0),
             }
 
         return immediate_charging

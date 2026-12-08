@@ -3671,6 +3671,25 @@ class TestSemsApi:
             retry_on_api_error=False,
         )
 
+    @patch.object(SemsApi, "_make_api_call")
+    def test_get_battery_immediate_charging_states_uses_given_function_ids(
+        self, mock_api_call
+    ):
+        """The state read uses the function IDs of the inverter's own menu."""
+        mock_api_call.return_value = {"data": {}}
+        addr_func_map = {"47545": "111", "47546": "222", "47603": "333"}
+
+        self.api.getBatteryImmediateChargingStates(
+            "test_sn", addr_func_map=addr_func_map
+        )
+
+        body = json.loads(mock_api_call.call_args.kwargs["data"])
+        assert body == {
+            "sn": "test_sn",
+            "addresses": ["47545", "47545", "47546", "47603"],
+            "addrFuncMap": addr_func_map,
+        }
+
     @patch.object(SemsApi, "getLoginToken")
     @patch.object(SemsApi, "_make_http_request")
     def test_make_control_api_call_success(self, mock_http_request, mock_login):

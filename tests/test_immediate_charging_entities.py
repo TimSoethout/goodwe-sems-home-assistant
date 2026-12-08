@@ -84,6 +84,7 @@ async def _setup_entry(
     cabinets: list[Any] = CABINETS,
     functions: dict = FUNCTIONS,
     get_data: dict = MOCK_GET_DATA_RESULT_MINIMAL,
+    states: dict | None = None,
 ) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -111,7 +112,7 @@ async def _setup_entry(
         ),
         patch(
             "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
-            return_value=STATES,
+            **(states or {"return_value": STATES}),
         ),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -313,6 +314,70 @@ async def test_battery_control_services_send_expected_api_payloads(
             "deviceName": BATTERY_ID,
         },
     ]
+
+
+GW15K_FUNCTIONS = {
+    "functionMenus": {
+        "children": [
+            {
+                "functions": [
+                    {
+                        "address": "47545",
+                        "id": "1991791786598633478",
+                        "translateKey": "immediate_charge",
+                    },
+                    {
+                        "address": "47545",
+                        "id": "2013217749471444993",
+                        "translateKey": "stop_charging",
+                    },
+                    {
+                        "address": "47546",
+                        "id": "1991791786598633479",
+                        "translateKey": "end_charge_soc",
+                    },
+                    {
+                        "address": "47603",
+                        "id": "1991791786598633480",
+                        "translateKey": "bat_immediate_charge_power",
+                    },
+                ]
+            }
+        ]
+    }
+}
+
+
+async def test_state_is_read_with_the_function_ids_of_the_inverter_menu(
+    hass: HomeAssistant,
+) -> None:
+    """An inverter whose menu IDs differ from the built-in ones stays available."""
+    expected = {
+        "47545": "2013217749471444993",
+        "47546": "1991791786598633479",
+        "47603": "1991791786598633480",
+    }
+
+    def read_state(serial_number, *args, addr_func_map=None, **kwargs):
+        # SEMS answers read_fail (no data) for IDs it doesn't know for this model.
+        if addr_func_map == expected:
+            return STATES
+        return {"sn": serial_number, "data": None}
+
+    await _setup_entry(
+        hass, functions=GW15K_FUNCTIONS, states={"side_effect": read_state}
+    )
+
+    assert (
+        hass.states.get(
+            _entity_id(hass, Platform.SWITCH, "battery_immediate_charging")
+        ).state
+        == "on"
+    )
+    assert (
+        hass.states.get(_entity_id(hass, Platform.NUMBER, "end_charge_soc")).state
+        == "75.0"
+    )
 
 
 async def _refresh_with_states(hass: HomeAssistant, entry: MockConfigEntry, **states):

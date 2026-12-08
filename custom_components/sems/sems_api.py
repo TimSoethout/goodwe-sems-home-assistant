@@ -3302,22 +3302,34 @@ class SemsApi:
         return function_menus
 
     def getBatteryImmediateChargingStates(
-        self, serialNumber: str, renewToken: bool = False, maxTokenRetries: int = 2
+        self,
+        serialNumber: str,
+        renewToken: bool = False,
+        maxTokenRetries: int = 2,
+        addr_func_map: dict[str, str] | None = None,
     ) -> dict[str, Any] | None:
         """Get the battery immediate charging states from the SEMS API.
+
+        ``addr_func_map`` maps each register address to the function ID the
+        inverter's own function menu lists for it. The function IDs differ
+        between inverter models, so without a map the built-in IDs are used.
 
         Return None when SEMS returned no state, so callers don't mistake a
         failed read for a disabled function.
         """
+        if not addr_func_map:
+            addr_func_map = {
+                "47545": "2013217017330515970",
+                "47546": "1991791639537946635",
+                "47603": "1991791639537946636",
+            }
+        addresses = list(addr_func_map)
         data = json.dumps(
             {
                 "sn": serialNumber,
-                "addresses": ["47545", "47545", "47546", "47603"],
-                "addrFuncMap": {
-                    "47545": "2013217017330515970",
-                    "47546": "1991791639537946635",
-                    "47603": "1991791639537946636",
-                },
+                # SEMS expects the first address twice.
+                "addresses": [addresses[0], *addresses],
+                "addrFuncMap": addr_func_map,
             }
         )
 
