@@ -305,6 +305,25 @@ def parse_battery_menu(functions: dict[str, Any]) -> dict[str, BatteryFunction]:
 DEFAULT_IMMEDIATE_CHARGING_ADDRESSES = ("47545", "47546", "47603")
 
 
+def normalize_immediate_charging_response(result: Any) -> dict[str, Any] | None:
+    """Return the address-to-value state from a SEMS state response.
+
+    The SEMS web API returns the state dictionary directly, while some callers
+    keep the full ``{"data": {...}}`` envelope. Both shapes are accepted. A
+    ``data: null`` envelope, a ``read_fail`` code, or an empty state is no state
+    at all, so callers never mistake a failed read for a disabled function.
+    """
+    if not isinstance(result, dict):
+        return None
+    if "data" in result:
+        result = result["data"]
+        if not isinstance(result, dict):
+            return None
+    elif result.get("code") == "read_fail":
+        return None
+    return result or None
+
+
 def immediate_charging_candidates(
     cabinets: dict[str, BatteryRecord],
 ) -> list[tuple[tuple[str, str, str], dict[str, str]]]:

@@ -35,6 +35,7 @@ from .normalization import (
     DEFAULT_IMMEDIATE_CHARGING_ADDRESSES,
     immediate_charging_candidates,
     normalize_cabinet_index,
+    normalize_immediate_charging_response,
     normalize_station_data,
     parse_battery_functions,
 )
@@ -283,12 +284,10 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                         redact_value(inverter_sn),
                         type(err).__name__,
                     )
-                result_data = (
-                    immediate_charging_result.get("data")
-                    if isinstance(immediate_charging_result, dict)
-                    else None
+                result_data = normalize_immediate_charging_response(
+                    immediate_charging_result
                 )
-                if isinstance(result_data, dict):
+                if result_data is not None:
                     state_data = result_data
                     addresses = candidate_addresses
                     break
