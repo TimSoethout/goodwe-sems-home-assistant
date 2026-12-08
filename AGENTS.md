@@ -50,6 +50,7 @@
 
 ## Developer workflows
 - Git/worktree safety: treat worktrees as shared resources; never prune, remove, repair, switch, stash, or clear operation state unless the user explicitly requests it and identifies the repository/worktree.
+- Stacked PR workflow: use [docs/agents/stacked-prs.md](docs/agents/stacked-prs.md) and `scripts/stacked_pr.py` when the parent branch was merged or a follow-up PR needs a new base.
 - Linting (from README):
   - `ruff check custom_components/`
   - `ruff format --check custom_components/`

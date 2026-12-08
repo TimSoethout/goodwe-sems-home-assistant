@@ -44,6 +44,15 @@ jobs:
     steps:
     - name: Checkout code
       uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Reject merged stacked PR base
+      if: github.event_name == 'pull_request'
+      env:
+        BASE_REF: ${{ github.base_ref }}
+        TARGET_REF: master
+      run: python3 scripts/stacked_pr.py check --base-ref "$BASE_REF" --target-ref "$TARGET_REF"
 
     - name: Test quality-scale report publisher
       run: node --test scripts/publish_quality_scale_report.test.js
