@@ -32,8 +32,25 @@ from .api.transport import (
     safe_url_for_log,
 )
 from .api.web_adapter import normalize_battery_rack
-from .const import parse_float, redact_for_log, redact_sensitive_text, redact_value
-from .models import ParsedDeviceRecord, ParsedStationData, RawStationData
+from .const import (
+    GOODWE_SPELLING,
+    homekit_station_serial,
+    parse_float,
+    redact_for_log,
+    redact_sensitive_text,
+    redact_value,
+)
+from .models import (
+    BatteryCabinet,
+    EvChargerRecord,
+    HomeKitRecord,
+    InverterRecord,
+    ParsedDeviceRecord,
+    ParsedStationData,
+    RawStationData,
+    SemsData,
+)
+from .normalization import normalize_energy_statistics_charts
 
 _LOGGER = logging.getLogger(__name__)
 _CachedT = TypeVar("_CachedT")
@@ -1428,14 +1445,15 @@ class SemsApi:
         renewToken: bool = False,
         maxTokenRetries: int = 2,
         include_last_month: bool = False,
-    ) -> dict[str, Any]:
-        """Get the latest data from the SEMS+ Web API."""
-        return self.getWebData(
+    ) -> SemsData:
+        """Get the latest typed station data from the SEMS+ Web API."""
+        data, _legacy_payload = self._build_web_station_refresh(
             powerStationId,
             renewToken,
             maxTokenRetries,
             include_last_month=include_last_month,
         )
+        return data
 
     def _get_web_statistics(  # noqa: C901, PLR0912
         self,
@@ -2123,6 +2141,7 @@ class SemsApi:
         unavailable_inverter_sources: dict[str, set[str]],
         renew_token: bool,
         max_token_retries: int,
+        typed_inverters: dict[str, InverterRecord] | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
         """Fetch cabinet and battery enrichment into inverter records."""
         storage_cabinets: dict[str, list[dict[str, Any]]] = {}
@@ -2172,9 +2191,19 @@ class SemsApi:
             if batteries:
                 inverter_full["battery_count"] = len(batteries)
                 inverter_full["more_batterys"] = batteries
+                if typed_inverters is not None:
+                    typed_record = typed_inverters.get(serial_number)
+                    if typed_record is not None:
+                        typed_payload = dict(typed_record.payload)
+                        typed_payload["battery_count"] = len(batteries)
+                        typed_payload["more_batterys"] = batteries
+                        typed_inverters[serial_number] = InverterRecord(
+                            serial_number=serial_number,
+                            payload=typed_payload,
+                        )
         return storage_cabinets
 
-    def _merge_web_statistics(
+    def _merge_web_statistics(  # noqa: C901
         self,
         power_station_id: str,
         inverters: list[dict[str, Any]],
@@ -2183,7 +2212,8 @@ class SemsApi:
         include_last_month: bool,
         unavailable_homekit_sources: set[str],
         result: dict[str, Any],
-    ) -> None:
+        typed_inverters: dict[str, InverterRecord] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any], str | None, Any | None]:
         """Merge optional chart and lifetime statistics into the station result."""
         try:
             statistics = self._get_web_energy_statistics(
@@ -2228,17 +2258,31 @@ class SemsApi:
             invert_full = real_inverters[0].get("invert_full")
             if isinstance(invert_full, dict):
                 invert_full["lastmonthetotle"] = last_month_pv
+            if typed_inverters is not None:
+                serial_number = (
+                    invert_full.get("sn") if isinstance(invert_full, dict) else None
+                )
+                if isinstance(serial_number, str):
+                    typed_record = typed_inverters.get(serial_number)
+                    if typed_record is not None:
+                        typed_payload = dict(typed_record.payload)
+                        typed_payload[GOODWE_SPELLING.lastMonthTotalE] = last_month_pv
+                        typed_inverters[serial_number] = InverterRecord(
+                            serial_number=serial_number,
+                            payload=typed_payload,
+                        )
         if currency is not None:
             result["kpi"] = {"currency": currency}
+        return charts, totals, currency, last_month_pv
 
-    def getWebData(
+    def _build_web_station_refresh(  # noqa: C901, PLR0912
         self,
         powerStationId: str,
         renewToken: bool = False,
         maxTokenRetries: int = 2,
         include_last_month: bool = False,
-    ) -> dict[str, Any]:
-        """Build the legacy coordinator shape from SEMS+ Web responses."""
+    ) -> tuple[SemsData, dict[str, Any]]:
+        """Build typed station data and the legacy compatibility envelope."""
         self._prune_web_cache()
         cooldown_strikes = self._cooldown_strikes
         devices, inventory_unavailable = self._fetch_web_station_devices(
@@ -2263,6 +2307,14 @@ class SemsApi:
             renewToken,
             maxTokenRetries,
         )
+        typed_inverters = {
+            record.serial_number: InverterRecord.from_payload(
+                record.serial_number,
+                record.data,
+            )
+            for record in parsed.devices
+            if record.device_type in _WEB_INVERTER_ENTITY_TYPES
+        }
         inverters = [
             {"invert_full": record.data}
             for record in parsed.devices
@@ -2293,17 +2345,25 @@ class SemsApi:
             real_inverters,
             smart_meters,
         )
+        self._merge_typed_web_station_flow(
+            typed_inverters,
+            flow,
+            flow_unavailable,
+            ev_chargers,
+            smart_meters,
+        )
         storage_cabinets = self._merge_web_storage_cabinets(
             powerStationId,
             inverters,
             unavailable_inverter_sources,
             renewToken,
             maxTokenRetries,
+            typed_inverters,
         )
         if any(storage_cabinets.values()):
             result["info"] = {"is_stored": True}
             result["_energy_storage_cabinets"] = storage_cabinets
-        self._merge_web_statistics(
+        charts, totals, currency, _last_month_pv = self._merge_web_statistics(
             powerStationId,
             inverters,
             smart_meters,
@@ -2311,6 +2371,7 @@ class SemsApi:
             include_last_month,
             unavailable_homekit_sources,
             result,
+            typed_inverters,
         )
         if unavailable_inverter_sources or unavailable_homekit_sources:
             result["unavailable_data_sources"] = {
@@ -2318,7 +2379,157 @@ class SemsApi:
                 "homekit": unavailable_homekit_sources,
             }
         self._reset_cooldown_after_poll(cooldown_strikes)
-        return result
+
+        battery_cabinets: list[BatteryCabinet] = []
+        for serial_number, records in storage_cabinets.items():
+            for record in records:
+                if not isinstance(record, dict):
+                    continue
+                cabinet_id = record.get("translateCode")
+                if not isinstance(cabinet_id, str):
+                    continue
+                cabinet_index = record.get("no")
+                if isinstance(cabinet_index, int) and not isinstance(
+                    cabinet_index, bool
+                ):
+                    index = cabinet_index
+                elif isinstance(cabinet_index, str):
+                    try:
+                        index = int(cabinet_index)
+                    except ValueError:
+                        index = 0
+                else:
+                    index = 0
+                cabinet_name = record.get("name")
+                is_connected = record.get("isConnected")
+                battery_cabinets.append(
+                    BatteryCabinet(
+                        serial_number=serial_number,
+                        index=index,
+                        cabinet_id=cabinet_id,
+                        name=(cabinet_name if isinstance(cabinet_name, str) else ""),
+                        is_connected=(
+                            is_connected if isinstance(is_connected, bool) else None
+                        ),
+                    )
+                )
+
+        homekit: HomeKitRecord | None = None
+        if flow:
+            powerflow = self._normalize_web_homekit_data(
+                flow,
+                smart_meters[0] if smart_meters else None,
+            )
+            if charts or totals:
+                capacities = [
+                    float(record.payload["capacity"])
+                    for record in typed_inverters.values()
+                    if isinstance(record.payload.get("capacity"), (int, float))
+                    and not isinstance(record.payload.get("capacity"), bool)
+                ]
+                normalized_charts = normalize_energy_statistics_charts(
+                    charts,
+                    sum(capacities) if capacities else None,
+                )
+                powerflow.update(
+                    {f"Charts_{key}": value for key, value in normalized_charts.items()}
+                )
+                powerflow.update(
+                    {f"Totals_{key}": value for key, value in totals.items()}
+                )
+                powerflow[GOODWE_SPELLING.hasEnergyStatisticsCharts] = True
+            else:
+                powerflow[GOODWE_SPELLING.hasEnergyStatisticsCharts] = False
+            powerflow["all_time_generation"] = None
+            if not isinstance(powerflow.get("sn"), str):
+                powerflow["sn"] = homekit_station_serial(powerStationId)
+            homekit = HomeKitRecord.from_payload(powerflow)
+
+        normalized_ev_chargers = {
+            serial_number: EvChargerRecord.from_payload(
+                serial_number,
+                charger,
+            )
+            for serial_number, charger in ev_chargers.items()
+            if isinstance(serial_number, str) and isinstance(charger, dict)
+        }
+        data = SemsData(
+            inverters=typed_inverters,
+            battery_cabinets=tuple(battery_cabinets),
+            battery_storage_supported=any(storage_cabinets.values()),
+            homekit=homekit,
+            currency=currency,
+            ev_chargers=normalized_ev_chargers or None,
+            unavailable_inverter_sources={
+                serial_number: set(sources)
+                for serial_number, sources in unavailable_inverter_sources.items()
+            },
+            unavailable_homekit_sources=set(unavailable_homekit_sources),
+        )
+        return data, result
+
+    def _merge_typed_web_station_flow(
+        self,
+        typed_inverters: dict[str, InverterRecord],
+        flow: dict[str, Any],
+        flow_unavailable: bool,
+        ev_chargers: dict[str, dict[str, Any]],
+        smart_meters: list[dict[str, Any]],
+    ) -> None:
+        """Mirror the compatibility flow merge in typed inverter records."""
+        del flow_unavailable, ev_chargers
+        if not flow:
+            return
+        real_inverters = [
+            record
+            for record in typed_inverters.values()
+            if record.payload.get("deviceType") in _WEB_REAL_INVERTER_TYPES
+        ]
+        if (
+            not smart_meters
+            and len(real_inverters) == 1
+            and (grid_power := parse_float(flow.get("pGrid"))) is not None
+        ):
+            record = real_inverters[0]
+            payload = dict(record.payload)
+            payload["pmeter"] = grid_power * 1000
+            typed_inverters[record.serial_number] = InverterRecord(
+                serial_number=record.serial_number,
+                payload=payload,
+            )
+        real_inverters = [
+            record
+            for record in typed_inverters.values()
+            if record.payload.get("deviceType") in _WEB_REAL_INVERTER_TYPES
+        ]
+        if len(real_inverters) == 1:
+            record = real_inverters[0]
+            if (
+                "pac" not in record.payload
+                and (solar_power := parse_float(flow.get("pAc"))) is not None
+            ):
+                payload = dict(record.payload)
+                payload["pac"] = solar_power * 1000
+                typed_inverters[record.serial_number] = InverterRecord(
+                    serial_number=record.serial_number,
+                    payload=payload,
+                )
+
+    def getWebData(
+        self,
+        powerStationId: str,
+        renewToken: bool = False,
+        maxTokenRetries: int = 2,
+        include_last_month: bool = False,
+    ) -> dict[str, Any]:
+        """Build the legacy-compatible station envelope for compatibility call sites."""
+        _data, legacy_payload = self._build_web_station_refresh(
+            powerStationId,
+            renewToken,
+            maxTokenRetries,
+            include_last_month=include_last_month,
+        )
+        return legacy_payload
 
     def getWebEvCharger(  # noqa: C901, PLR0912
         self,

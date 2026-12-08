@@ -3611,14 +3611,20 @@ class TestSemsApi:
             ),
         ]
 
-    @patch.object(SemsApi, "getWebData")
+    @patch.object(SemsApi, "_build_web_station_refresh")
     def test_get_data_uses_web_api(self, mock_web_data):
         """Test getData uses the SEMS+ Web API."""
-        mock_web_data.return_value = {"inverter": [{"invert_full": {"sn": "SN1"}}]}
+        typed_data = SemsData(
+            inverters={"SN1": {"sn": "SN1"}},
+        )
+        mock_web_data.return_value = (
+            typed_data,
+            {"inverter": [{"invert_full": {"sn": "SN1"}}]},
+        )
 
         result = self.api.getData("station123", renewToken=True, maxTokenRetries=1)
 
-        assert result == mock_web_data.return_value
+        assert result is typed_data
         mock_web_data.assert_called_once_with(
             "station123", True, 1, include_last_month=False
         )
