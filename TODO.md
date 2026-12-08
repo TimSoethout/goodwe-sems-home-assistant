@@ -96,9 +96,6 @@ evidence and fixture-backed regression coverage where practical.
 - [ ] Measure authentication rejection, cooldown, and `GY0429` behavior across
   multi-station setups. Tune the existing serialized login, request limit, and
   bounded cooldown only when captures show they need adjustment (#192).
-- [ ] Validate and then consider removing legacy inverter-control fallback
-  across older inverter models, regions, and permission levels. Keep
-  monitoring and write permissions distinct (#195).
 - [ ] Complete compatibility evidence for battery immediate-charging controls
   and identify any additional supported battery controls. State availability
   and reauthentication on rejected credentials are implemented; still verify
