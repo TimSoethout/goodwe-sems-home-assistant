@@ -12,12 +12,13 @@ def test_lint_requirements_include_zuban() -> None:
     assert "zuban>=0.11.0" in requirements
 
 
-def test_ci_runs_zuban_as_a_parallel_job() -> None:
+def test_ci_runs_zuban_in_the_parallel_lint_matrix() -> None:
     workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(
         encoding="utf-8"
     )
 
     assert "\n  lint:\n" in workflow
-    assert "\n  zuban:\n" in workflow
+    assert "\n    strategy:\n" in workflow
+    assert "\n        check:\n" in workflow
     assert "zuban check --python-executable " in workflow
     assert "--mode mypy --strict custom_components/" in workflow
