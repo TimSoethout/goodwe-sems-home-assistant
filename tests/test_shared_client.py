@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
+from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -26,7 +27,7 @@ from custom_components.sems.const import (
     account_key,
 )
 from custom_components.sems.coordinator import SemsDataUpdateCoordinator
-from custom_components.sems.models import SemsData
+from custom_components.sems.models import SemsData, StationSnapshot
 from custom_components.sems.normalization import (
     normalize_battery_cabinets,
     normalize_cabinet_index,
@@ -438,6 +439,7 @@ async def test_coordinator_normalizes_optional_powerflow_data(
         GOODWE_SPELLING.energyStatisticsCharts: [],
         GOODWE_SPELLING.energyStatisticsTotals: [],
     }
+    original_payload = deepcopy(data)
 
     with (
         patch.object(SemsApi, "getData", return_value=data),
@@ -446,6 +448,9 @@ async def test_coordinator_normalizes_optional_powerflow_data(
         result = await coordinator._async_update_data()
 
     mock_cabinets.assert_not_called()
+    assert isinstance(result, StationSnapshot)
+    assert result.sems_data is result.data
+    assert result.as_legacy_payload() == original_payload
     assert result.inverters == {}
     assert result.homekit is not None
     assert result.homekit.value("all_time_generation") is None

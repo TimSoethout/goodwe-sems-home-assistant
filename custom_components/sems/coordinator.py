@@ -30,6 +30,7 @@ from .models import (
     BatteryRecord,
     ImmediateChargingState,
     SemsData,
+    StationSnapshot,
 )
 from .normalization import (
     normalize_cabinet_index,
@@ -57,7 +58,7 @@ _HOMEKIT_UNIQUE_ID_SUFFIXES = (
 )
 
 
-class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
+class SemsDataUpdateCoordinator(DataUpdateCoordinator[StationSnapshot]):
     """Manage fetching and shaping data from the API."""
 
     def __init__(
@@ -155,7 +156,7 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
         )
 
     async def _async_get_battery_cabinets(
-        self, data: SemsData
+        self, data: SemsData | StationSnapshot
     ) -> tuple[tuple[BatteryCabinet, ...], bool]:
         """Fetch and normalize cabinet records not prefetched by the API."""
         if data.battery_cabinets or not data.battery_storage_supported:
@@ -290,12 +291,12 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
 
         return immediate_charging
 
-    async def _async_update_data(self) -> SemsData:
+    async def _async_update_data(self) -> StationSnapshot:
         """Serialize station refreshes that share one account client."""
         async with self._poll_lock:
             return await self._async_update_data_unlocked()
 
-    async def _async_update_data_unlocked(self) -> SemsData:
+    async def _async_update_data_unlocked(self) -> StationSnapshot:
         """Fetch data from API endpoint.
 
         This is the place to pre-process the data to lookup tables
@@ -316,7 +317,7 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
             )
             data = snapshot.data
             battery_cabinets, discovery_failed = await self._async_get_battery_cabinets(
-                data
+                snapshot
             )
             data = replace(data, battery_cabinets=battery_cabinets)
 
@@ -338,6 +339,7 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                 batteries=batteries,
                 immediate_charging=immediate_charging,
             )
+            snapshot = replace(snapshot, data=data)
 
         except SemsAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
@@ -354,9 +356,9 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
             _LOGGER.debug("semsApi.getData result: %s", redact_for_log(data_result))
             _LOGGER.debug(
                 "Resulting data: %s",
-                redact_for_log(data),
+                redact_for_log(snapshot),
             )
-            return data
+            return snapshot
 
 
 # Type alias to keep existing Home Assistant entity annotations working.

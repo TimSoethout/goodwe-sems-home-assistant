@@ -17,6 +17,7 @@ from .models import (
     HomeKitRecord,
     ImmediateChargingState,
     InverterRecord,
+    StationSnapshot,
 )
 
 TO_REDACT = {
@@ -70,6 +71,8 @@ def _replace_serials(value: Any, placeholders: dict[str, str]) -> Any:
 
 def _runtime_data_for_diagnostics(coordinator_data: Any) -> dict[str, Any]:
     """Convert runtime dataclass records back to diagnostic payload shapes."""
+    if isinstance(coordinator_data, StationSnapshot):
+        coordinator_data = coordinator_data.sems_data
     data = asdict(coordinator_data)
 
     inverters = getattr(coordinator_data, "inverters", {})

@@ -51,7 +51,7 @@ from .ev_charger import (
     async_reconcile_coordinator_entities,
     ev_charger_sensors_reconciliation,
 )
-from .models import HomeKitRecord, SemsData
+from .models import HomeKitRecord, SemsData, StationSnapshot
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -105,7 +105,9 @@ _FIELDS_WITHOUT_SEMS_PLUS_SOURCE = {
 }
 
 
-def _has_no_data_source(data: SemsData, sensor: SemsSensorDescription) -> bool:
+def _has_no_data_source(
+    data: SemsData | StationSnapshot, sensor: SemsSensorDescription
+) -> bool:
     """Return whether a sensor reads a field the payload can never supply."""
     path = sensor.value_path
     return (
@@ -140,7 +142,9 @@ def convert_status_to_label(status: Any) -> str:
     return STATUS_LABELS.get(int(status), "Unknown")
 
 
-def _percentage_handler(value: Any, _data: SemsData | Mapping[str, Any]) -> Any:
+def _percentage_handler(
+    value: Any, _data: SemsData | StationSnapshot | Mapping[str, Any]
+) -> Any:
     """Convert a 0-1 ratio to a percentage."""
     from decimal import InvalidOperation
 
@@ -161,9 +165,9 @@ class SemsSensorDescription(SensorEntityDescription):
     value_path: SemsValuePath
     empty_value: Any = None
     data_type_converter: Callable[[Any], Any] = Decimal
-    custom_value_handler: Callable[[Any, SemsData | Mapping[str, Any]], Any] | None = (
-        None
-    )
+    custom_value_handler: (
+        Callable[[Any, SemsData | StationSnapshot | Mapping[str, Any]], Any] | None
+    ) = None
     disable_when_empty: bool = True
     entity_cls: type[Any] | None = None
 
@@ -178,8 +182,9 @@ def sems_sensor_description(
     state_class: SensorStateClass | None = None,
     empty_value: Any = None,
     data_type_converter: Callable[[Any], Any] = Decimal,
-    custom_value_handler: Callable[[Any, SemsData | Mapping[str, Any]], Any]
-    | None = None,
+    custom_value_handler: (
+        Callable[[Any, SemsData | StationSnapshot | Mapping[str, Any]], Any] | None
+    ) = None,
     entity_registry_enabled_default: bool = True,
     disable_when_empty: bool = True,
     *,
@@ -272,7 +277,7 @@ def get_homekit_sn(
 
 
 def sensor_options_for_data(  # noqa: C901
-    data: SemsData,
+    data: SemsData | StationSnapshot,
     station_id: str | None = None,
 ) -> list[SemsSensorDescription]:
     """Build a list of sensor definitions for the given coordinator data."""
@@ -635,15 +640,18 @@ def sensor_options_for_data(  # noqa: C901
 
         def status_value_handler(
             status_path: SemsValuePath,
-        ) -> Callable[[Any, SemsData | Mapping[str, Any]], Any]:
+        ) -> Callable[[Any, SemsData | StationSnapshot | Mapping[str, Any]], Any]:
             """Return a handler that applies a sign depending on grid status."""
 
             def value_status_handler(
-                value: Any, data: SemsData | Mapping[str, Any]
+                value: Any,
+                data: SemsData | StationSnapshot | Mapping[str, Any],
             ) -> Any:
                 """Apply the grid status sign to the given value."""
                 if value is None or value == "":
                     return None
+                if isinstance(data, StationSnapshot):
+                    data = data.sems_data
                 homekit = data.homekit if isinstance(data, SemsData) else data
                 if not isinstance(homekit, (Mapping, HomeKitRecord)):
                     return value

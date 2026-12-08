@@ -386,6 +386,36 @@ class StationSnapshot:
         return self.data.inverters
 
     @property
+    def batteries(self) -> dict[str, dict[str, BatteryRecord]] | None:
+        return self.data.batteries
+
+    @property
+    def battery_cabinets(self) -> tuple[BatteryCabinet, ...]:
+        return self.data.battery_cabinets
+
+    @property
+    def battery_storage_supported(self) -> bool:
+        return self.data.battery_storage_supported
+
+    @property
+    def immediate_charging(
+        self,
+    ) -> dict[str, ImmediateChargingState] | None:
+        return self.data.immediate_charging
+
+    @property
+    def ev_chargers(self) -> dict[str, EvChargerRecord] | None:
+        return self.data.ev_chargers
+
+    @property
+    def unavailable_inverter_sources(self) -> dict[str, set[str]]:
+        return self.data.unavailable_inverter_sources
+
+    @property
+    def unavailable_homekit_sources(self) -> set[str]:
+        return self.data.unavailable_homekit_sources
+
+    @property
     def homekit(self) -> HomeKitRecord | None:
         return self.data.homekit
 
