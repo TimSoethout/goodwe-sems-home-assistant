@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+## 11.13.6-beta.1 - 2026-12-08
+
+## Improve station, micro-inverter, and EV charger availability
+
+- Discover and expose SEMS+ `MICRO_INVERTER` devices and preserve their
+  per-inverter sensors.
+- Preserve valid station, inverter, HomeKit, cabinet, and EV-charger state
+  across partial refreshes and unavailable optional sources.
+- Reconcile EV charger entities across sensor, switch, number, and select
+  platforms; keep unavailable sources registered and retire missing chargers
+  only after three consecutive missing refreshes.
+- Keep missing inverter `pac` telemetry unknown instead of reporting `0`, and
+  prevent EV charger Start/Stop commands while the charge mode is unknown.
+- Remove the legacy monitor and remote-control fallback; SEMS+ Web controls
+  now require the Web API and discovered function metadata.
+
+### Compatibility and limitations
+
+- This beta requires HACS prerelease updates to be enabled.
+- Micro-inverter monitoring requires the captured `MICRO_INVERTER` device type;
+  no inverter command entities are added for that device type.
+- SEMS+ control actions are no longer available through the legacy
+  `/PowerStation/SaveRemoteControlInverter` fallback.
+- Offline or waiting inverters may leave `pac` unavailable until telemetry
+  becomes valid; EV Start/Stop remains blocked until a known charge mode is
+  available.
+
+### Related
+
+- [#275](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/275) -
+  SEMS+ micro-inverter discovery.
+- [#352](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/352) -
+  micro-inverter entity support.
+- [#341](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/341) -
+  EV charger entity reconciliation.
+- [#357](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/357) -
+  missing telemetry and EV charge mode protection.
+- [#361](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/361) -
+  partial station snapshot availability.
+- [#343](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/343) -
+  removal of the legacy monitor and control fallback.
+
+### Contributors
+
+- [@neviim](https://github.com/neviim) - micro-inverter issue report and
+  workaround.
+- [@bycorekci](https://github.com/bycorekci) - micro-inverter implementation
+  and regression coverage.
+- [@TimSoethout](https://github.com/TimSoethout) - station, EV charger, and
+  release implementation.
+- [@Copilot](https://github.com/apps/copilot-swe-agent) - implementation,
+  regression coverage, and typed boundary refactor.
+
 ## 11.13.5 - 2026-12-03
 
 ## Preserve SEMS+ entities and counters through partial and rate-limited polls
