@@ -46,7 +46,8 @@
 
 ## External integrations
 - The SEMS API client in [custom_components/sems/sems_api.py](custom_components/sems/sems_api.py) is synchronous `requests` and handles token retry logic internally; all calls should go through `hass.async_add_executor_job()`.
-- Control commands use the undocumented SEMS+ Web `/sems-remote/api/v1/address/remote/setDeviceFunctionParameters` endpoint; keep the request format intact and let `SemsApi.setDeviceFunctionParameters()` handle retries.
+- Control commands use the undocumented SEMS+ Web `/sems-remote/api/v1/address/remote/setDeviceFunctionParameters` endpoint; keep the request format intact, route all control calls through `SemsDataUpdateCoordinator` and `hass.async_add_executor_job()`, and let `SemsApi.setDeviceFunctionParameters()` handle retries. Do not restore legacy `SaveRemoteControlInverter` or `_make_control_api_call` fallbacks.
+- Live credentialed API probes require credentials only from local environment variables or an out-of-worktree secret source. Never obtain or place credentials in chat, shell command arguments, source, fixtures, logs, or commits. Keep live probes read-only unless the user explicitly approves state-changing writes.
 
 ## Developer workflows
 - Git/worktree safety: treat worktrees as shared resources; never prune, remove, repair, switch, stash, or clear operation state unless the user explicitly requests it and identifies the repository/worktree.
