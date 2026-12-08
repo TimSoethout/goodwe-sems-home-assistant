@@ -3907,6 +3907,38 @@ class TestSemsApi:
         ):
             assert self.api.getInverterControlFunctions("inverter123") == {}
 
+    @patch.object(SemsApi, "setDeviceFunctionParameters", side_effect=OutOfRetries)
+    @patch.object(
+        SemsApi,
+        "getInverterControlFunctions",
+        return_value={
+            "functions": [
+                {
+                    "translateKey": "shutdown",
+                    "address": "40331",
+                    "id": "function123",
+                    "controlAttr": '[{"transKey":"shutdown","value":"0"}]',
+                }
+            ]
+        },
+    )
+    def test_try_web_change_status_handles_out_of_retries(
+        self, mock_functions, mock_set_parameters
+    ):
+        succeeded, discovered = self.api._try_web_change_status(
+            "inverter123",
+            "station123",
+            "Inverter",
+            "shutdown",
+            False,
+            2,
+        )
+
+        assert succeeded is False
+        assert discovered is True
+        mock_functions.assert_called_once()
+        mock_set_parameters.assert_called_once()
+
     @patch.object(SemsApi, "getInverterControlFunctions", side_effect=OutOfRetries)
     def test_change_status_raises_when_web_discovery_retries_are_exhausted(
         self, mock_functions
