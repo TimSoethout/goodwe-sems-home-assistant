@@ -33,7 +33,7 @@ from .models import (
 )
 from .normalization import (
     normalize_cabinet_index,
-    normalize_station_data,
+    normalize_station_snapshot,
     parse_battery_functions,
 )
 from .sems_api import (
@@ -309,11 +309,12 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                     include_last_month=self._last_month_energy_requested(),
                 )
             )
-            data = normalize_station_data(
+            snapshot = normalize_station_snapshot(
                 data_result,
                 self.station_id,
                 self._registered_homekit_sn,
             )
+            data = snapshot.data
             battery_cabinets, discovery_failed = await self._async_get_battery_cabinets(
                 data
             )
