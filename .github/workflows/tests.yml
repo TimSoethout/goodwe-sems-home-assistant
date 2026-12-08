@@ -112,6 +112,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - name: Ruff lint
+            command: ruff check custom_components/
+          - name: Ruff format
+            command: ruff format --check custom_components/
+          - name: Mypy
+            command: mypy custom_components/ --ignore-missing-imports --python-version 3.14
+          - name: Zuban
+            command: zuban check --python-executable "$(command -v python)" --mode mypy --strict custom_components/
 
     steps:
     - name: Checkout code
@@ -136,21 +148,15 @@ jobs:
         version="$(python3 scripts/homeassistant_version.py)"
         uv pip install --system -r requirements.lint.txt "homeassistant==$version"
 
-    - name: Run ruff (lint)
-      run: ruff check custom_components/
-
-    - name: Run ruff (format check)
-      run: ruff format --check custom_components/
-
-    - name: Run mypy (check)
-      run: mypy custom_components/ --ignore-missing-imports --python-version 3.14
+    - name: Run ${{ matrix.check.name }}
+      run: ${{ matrix.check.command }}
 
     - name: Report and enforce Platinum strict typing
-      if: always()
+      if: matrix.check.name == 'Mypy' && always()
       run: bash scripts/report_quality_scale_strict_typing.sh
 
     - name: Upload quality-scale strict-typing report
-      if: ${{ always() && github.event_name == 'pull_request' }}
+      if: ${{ matrix.check.name == 'Mypy' && always() && github.event_name == 'pull_request' }}
       continue-on-error: true
       uses: actions/upload-artifact@v7
       with:

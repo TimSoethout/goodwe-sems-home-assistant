@@ -22,6 +22,7 @@ This directory contains comprehensive tests for the SEMS API module.
 - `test_openapi_spec.py` - Validates the observed OpenAPI document and linked fixtures
 - `test_devcontainer_onboarding.py` - Development-container setup tests
 - `test_release_scripts.py` - Release script offline behavior tests
+- `test_typing_tools.py` - Lint dependency and parallel CI checker configuration tests
 - `test_platform_update_policy.py` - Shared platform update policy tests
 - `test_legacy_api_routes.py` - Guards against restored legacy SEMS runtime routes and control helpers
 - `fixtures.py` - Anonymized SEMS API response data for test fixtures

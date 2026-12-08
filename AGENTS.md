@@ -21,6 +21,7 @@
   - Avoid broad `Any`, `cast()`, and `ignore` comments. Use `Any` only at genuinely dynamic third-party boundaries, and narrow values before use.
   - Preserve existing mapping-shaped constructor compatibility through record factories or `__post_init__` adaptation; do not replace compatibility behavior with casts.
   - Run strict mypy with `mypy custom_components/ --ignore-missing-imports --python-version 3.14`.
+  - Run strict zuban with `zuban check --python-executable .venv/bin/python --mode mypy --strict custom_components/`.
   - Cover typed records and mapping fallbacks in `tests/test_models.py`; use narrow `type: ignore[...]` comments only for intentional malformed/mapping compatibility tests.
 - `SemsApi` uses synchronous `requests`: call it through `hass.async_add_executor_job()`. Keep control payloads intact and use its retry handling.
 - Sensors are defined in `sensor.py` with `value_path`; use `empty_value` when empty API values should disable a sensor.
@@ -33,7 +34,7 @@
 
 ## Development
 - Tests: `python -m pytest tests/ -v`; in HA Core, add `--confcutdir=config/goodwe-sems-home-assistant`.
-- Checks: `ruff check custom_components/`, `ruff format --check custom_components/`, and `mypy custom_components/ --ignore-missing-imports --python-version 3.14`. Run the narrowest relevant tests for each change.
+- Checks: `ruff check custom_components/`, `ruff format --check custom_components/`, `mypy custom_components/ --ignore-missing-imports --python-version 3.14`, and `zuban check --python-executable .venv/bin/python --mode mypy --strict custom_components/`. Run the narrowest relevant tests for each change.
 - Redact sensitive information from logs.
 - Use Conventional Commits: `type(scope): summary`; mark breaking changes with `!` or a `BREAKING CHANGE:` footer.
 
@@ -56,6 +57,7 @@
   - `ruff check custom_components/`
   - `ruff format --check custom_components/`
   - `mypy custom_components/ --ignore-missing-imports --python-version 3.14`
+  - `zuban check --python-executable .venv/bin/python --mode mypy --strict custom_components/`
 - Tests (from tests/README):
   - `python -m pytest tests/ -v`
   - In HA core repo workspaces, add `--confcutdir=config/goodwe-sems-home-assistant`.
@@ -64,6 +66,7 @@
   - `ruff check custom_components/`
   - `ruff format --check custom_components/`
   - `mypy custom_components/ --ignore-missing-imports --python-version 3.14`
+  - `zuban check --python-executable .venv/bin/python --mode mypy --strict custom_components/`
   - `python -m pytest tests/ --cov=custom_components.sems --cov-report=xml --cov-report=term-missing --cov-report=json:coverage.json --cov-fail-under=80 --junitxml=./junit.xml`
   - `node --test scripts/publish_quality_scale_report.test.js`
   - `bash scripts/report_quality_scale_coverage.sh`
