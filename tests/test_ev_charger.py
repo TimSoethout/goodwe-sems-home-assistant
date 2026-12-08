@@ -1083,6 +1083,11 @@ async def test_ev_charger_disappears_after_three_refreshes(
         await hass.async_block_till_done()
         assert all(entity_id is None for entity_id in ids())
 
+        data["ev_chargers"] = {CHARGER_SN: charger}
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert all(entity_id is not None for entity_id in ids())
+
 
 async def test_ev_charger_factor_updates_existing_entity(
     hass: HomeAssistant,

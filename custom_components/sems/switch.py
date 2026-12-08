@@ -39,6 +39,8 @@ from .models import BatteryFunction, InverterRecord
 
 _LOGGER = logging.getLogger(__name__)
 
+PARALLEL_UPDATES = 1
+
 _COMMAND_RESTART = 1
 _COMMAND_TURN_OFF = 2
 _COMMAND_TURN_ON = 4

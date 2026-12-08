@@ -11,6 +11,8 @@ from .ev_charger import (
     ev_charger_selects_reconciliation,
 )
 
+PARALLEL_UPDATES = 1
+
 
 async def async_setup_entry(
     hass: HomeAssistant,

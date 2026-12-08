@@ -2,13 +2,16 @@
     "config": {
         "abort": {
             "already_configured": "El dispositivo ya está configurado",
-            "reauth_successful": "La reautenticación se realizó correctamente"
+            "reauth_successful": "La reautenticación se realizó correctamente",
+            "reconfigure_successful": "Cuenta y planta actualizadas"
         },
         "error": {
             "cannot_connect": "No se pudo conectar",
             "invalid_auth": "Autenticación no válida",
             "unknown": "Error inesperado",
             "no_stations_found": "No se encontraron plantas de energía para esta cuenta",
+            "station_not_available": "La planta seleccionada no está disponible para esta cuenta",
+            "station_already_configured": "La planta seleccionada ya está configurada",
             "rate_limited": "SEMS está limitando las solicitudes de esta cuenta. Inténtelo de nuevo en {retry_after} segundos."
         },
         "step": {
@@ -24,6 +27,15 @@
                 "description": "SEMS rechazó las credenciales de {username}. Introduzca la contraseña actual; se actualizarán todas las plantas de esta cuenta.",
                 "data": {
                     "password": "Contraseña"
+                }
+            },
+            "reconfigure": {
+                "title": "Reconfigurar GoodWe SEMS",
+                "description": "Actualice las credenciales de la cuenta y la planta de esta entrada.",
+                "data": {
+                    "username": "Nombre de usuario",
+                    "password": "Contraseña",
+                    "powerstation_id": "ID de la planta"
                 }
             }
         }

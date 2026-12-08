@@ -19,7 +19,12 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.sems import _device_config_entry_ids
-from custom_components.sems.const import CONF_STATION_ID, DOMAIN, GOODWE_SPELLING
+from custom_components.sems.const import (
+    CONF_STATION_ID,
+    DOMAIN,
+    GOODWE_SPELLING,
+    account_key,
+)
 from custom_components.sems.coordinator import SemsDataUpdateCoordinator
 from custom_components.sems.models import SemsData
 from custom_components.sems.normalization import (
@@ -574,6 +579,51 @@ async def test_failed_setup_releases_client(hass: HomeAssistant) -> None:
     assert not hass.data[DOMAIN]["clients"]
     # Cancel the scheduled setup retry.
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_reconfigure_username_release_removes_old_shared_client(
+    hass: HomeAssistant,
+) -> None:
+    """Username reconfigure releases the old account client before reload."""
+    entry_1 = _entry(MOCK_STATION_ID_1)
+    entry_2 = _entry(MOCK_STATION_ID_2)
+    for entry in (entry_1, entry_2):
+        entry.add_to_hass(hass)
+
+    with _mock_api():
+        assert await hass.config_entries.async_setup(entry_1.entry_id)
+        await hass.async_block_till_done()
+
+    old_key = account_key(MOCK_USERNAME)
+    assert old_key in _shared_clients(hass)
+
+    result = await entry_1.start_reconfigure_flow(hass)
+    with (
+        patch.object(SemsApi, "test_authentication", return_value=True),
+        patch.object(
+            SemsApi,
+            "getPowerStationIds",
+            return_value=[MOCK_STATION_ID_1],
+        ),
+        patch("custom_components.sems.async_setup_entry", return_value=True),
+        patch.object(SemsApi, "close") as mock_close,
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "new@example.com",
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_1,
+            },
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] == FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert old_key not in _shared_clients(hass)
+    assert entry_1.data[CONF_USERNAME] == "new@example.com"
+    assert entry_2.data[CONF_USERNAME] == "new@example.com"
+    assert mock_close.call_count == 2
 
 
 async def test_reauth_updates_all_entries_of_the_account(

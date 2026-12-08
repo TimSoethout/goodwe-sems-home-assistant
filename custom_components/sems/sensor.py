@@ -55,6 +55,8 @@ from .models import HomeKitRecord, SemsData
 
 _LOGGER = logging.getLogger(__name__)
 
+PARALLEL_UPDATES = 1
+
 type SemsValuePath = list[str | int]
 
 _COUNTER_SENSOR_FIELDS = {
