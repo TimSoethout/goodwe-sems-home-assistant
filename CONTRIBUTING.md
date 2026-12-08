@@ -41,7 +41,7 @@ and linting, fork and clone the repository, then install:
 ```bash
 uv venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-uv pip install -r requirements.test.txt ruff mypy
+uv pip install -r requirements.test.txt ruff mypy zuban
 ```
 
 ## Making Changes
@@ -73,6 +73,7 @@ ruff check custom_components/
 ruff format --check custom_components/
 mypy custom_components/ --ignore-missing-imports --python-version 3.14
 mypy custom_components/ --strict --ignore-missing-imports --python-version 3.14
+zuban check --python-executable .venv/bin/python --mode mypy --strict custom_components/
 ```
 
 CI also runs Home Assistant and HACS validation; see the

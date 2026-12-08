@@ -159,6 +159,37 @@ jobs:
         if-no-files-found: warn
         retention-days: 1
 
+  zuban:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: "3.14"
+
+    - name: Set up uv
+      uses: astral-sh/setup-uv@v10.4.2
+      with:
+        version: "0.13.1"
+        enable-cache: true
+        cache-dependency-glob: |
+          requirements*.txt
+          hacs.json
+
+    - name: Install linting dependencies
+      run: |
+        version="$(python3 scripts/homeassistant_version.py)"
+        uv pip install --system -r requirements.lint.txt "homeassistant==$version"
+
+    - name: Run zuban (strict check)
+      run: zuban check --python-executable "$(command -v python)" --mode mypy --strict custom_components/
+
   validate:
     runs-on: ubuntu-latest
     permissions:
