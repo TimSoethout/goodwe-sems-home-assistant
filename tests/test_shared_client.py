@@ -27,7 +27,11 @@ from custom_components.sems.const import (
     account_key,
 )
 from custom_components.sems.coordinator import SemsDataUpdateCoordinator
-from custom_components.sems.models import SemsData, StationSnapshot
+from custom_components.sems.models import (
+    BatteryCabinet,
+    SemsData,
+    StationSnapshot,
+)
 from custom_components.sems.normalization import (
     normalize_battery_cabinets,
     normalize_cabinet_index,
@@ -255,6 +259,54 @@ def test_parse_battery_menu() -> None:
     )
     assert parsed["immediate_charge"].address == "47545"
     assert parsed["immediate_charge"].id == "1"
+
+
+async def test_malformed_optional_battery_functions_preserve_previous_data(
+    hass: HomeAssistant,
+) -> None:
+    """Malformed cabinet function payloads must not erase existing battery data."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+    coordinator = SemsDataUpdateCoordinator(
+        hass, SemsApi(hass, MOCK_USERNAME, MOCK_PASSWORD), entry
+    )
+    previous_batteries = {
+        "INV1": {
+            "battery-1": {
+                "name": "Existing battery",
+                "functions": {
+                    "immediate_charge": {
+                        "address": "40330",
+                        "id": "80017",
+                    }
+                },
+            }
+        }
+    }
+    coordinator.data = SemsData(
+        inverters={"INV1": {"sn": "INV1"}},
+        batteries=previous_batteries,
+    )
+    cabinets = (
+        BatteryCabinet(
+            serial_number="INV1",
+            index=1,
+            cabinet_id="battery-1",
+            name="Existing battery",
+        ),
+    )
+
+    with patch.object(
+        SemsApi,
+        "getBatteryGeneralFunctions",
+        return_value=[],
+    ):
+        batteries = await coordinator._async_get_battery_functions(cabinets)
+
+    assert batteries is not None
+    battery = batteries["INV1"]["battery-1"]
+    assert battery.name == "Existing battery"
+    assert battery.functions["immediate_charge"].address == "40330"
 
 
 def test_normalize_station_data_keeps_optional_shapes_typed() -> None:

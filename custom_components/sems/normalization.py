@@ -79,21 +79,21 @@ def normalize_unavailable_sources(
     raw_inverter_sources = unavailable.get("inverters", {})
     raw_homekit_sources = unavailable.get("homekit", set())
     if not isinstance(raw_inverter_sources, dict) or not isinstance(
-        raw_homekit_sources, set
+        raw_homekit_sources, (set, frozenset)
     ):
         raise UpdateFailed("Error communicating with API: invalid source status.")
 
     inverter_sources: dict[str, set[str]] = {}
     for serial_number, sources in raw_inverter_sources.items():
-        valid_sources = isinstance(sources, set) and all(
+        valid_sources = isinstance(sources, (set, frozenset)) and all(
             isinstance(source, str) for source in sources
         )
         if not isinstance(serial_number, str) or not valid_sources:
             raise UpdateFailed("Error communicating with API: invalid source status.")
-        inverter_sources[serial_number] = sources
+        inverter_sources[serial_number] = set(sources)
     if any(not isinstance(source, str) for source in raw_homekit_sources):
         raise UpdateFailed("Error communicating with API: invalid source status.")
-    return inverter_sources, raw_homekit_sources
+    return inverter_sources, set(raw_homekit_sources)
 
 
 def normalize_inverters(
@@ -181,7 +181,7 @@ def normalize_homekit(
         return None
 
     powerflow = data_result.get("powerflow")
-    powerflow = powerflow if isinstance(powerflow, dict) else {}
+    powerflow = dict(powerflow) if isinstance(powerflow, dict) else {}
     has_energy_statistics = bool(
         data_result.get(GOODWE_SPELLING.hasEnergyStatisticsCharts)
     )
