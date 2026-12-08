@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 11.13.6-beta.1 - 2026-12-08
+## 12.0.0-beta.1 - 2026-12-08
 
 ## Improve station, micro-inverter, and EV charger availability
 
