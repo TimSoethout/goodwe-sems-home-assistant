@@ -208,7 +208,12 @@ async def test_control_entities_execute_and_reject_missing_coordinator_data(
         finally:
             coordinator.data = coordinator_data
 
-    coordinator.async_set_updated_data(replace(coordinator.data, inverters={}))
+    coordinator.async_set_updated_data(
+        replace(
+            coordinator.data,
+            data=replace(coordinator.data.data, inverters={}),
+        )
+    )
     await hass.async_block_till_done()
     assert not inverter_switch.available
     assert not battery_switch.available

@@ -9,7 +9,7 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.sems import SemsData
+from custom_components.sems import SemsData, StationSnapshot
 from custom_components.sems.const import CONF_STATION_ID, DOMAIN
 from custom_components.sems.diagnostics import (
     _runtime_data_for_diagnostics,
@@ -122,3 +122,20 @@ def test_runtime_data_diagnostics_preserve_record_payload_shapes() -> None:
     assert diagnostics["immediate_charging"]["INV1"]["enabled"] is True
     assert diagnostics["homekit"]["load"] == 123
     assert diagnostics["ev_chargers"]["EV1"]["name"] == "Wallbox"
+
+
+def test_runtime_data_diagnostics_accept_station_snapshot() -> None:
+    data = SemsData(
+        inverters={"INV1": {"sn": "INV1", "pac": 589}},
+        homekit={"sn": "METER1", "load": 123},
+    )
+    snapshot = StationSnapshot(
+        station_id="station-1",
+        data=data,
+        legacy_payload={"inverter": [], "powerflow": {"load": 123}},
+    )
+
+    diagnostics = _runtime_data_for_diagnostics(snapshot)
+
+    assert diagnostics["inverters"]["INV1"]["pac"] == 589
+    assert diagnostics["homekit"]["load"] == 123
