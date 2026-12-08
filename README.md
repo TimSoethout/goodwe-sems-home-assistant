@@ -135,7 +135,7 @@ session history aren't supported.
 In case you are only reading the inverter stats, you can use a Visitor (read-only) account.
 
 Create via the official app, or via the web portal:
-Login to www.semsportal.com, go to https://semsportal.com/powerstation/stationInfonew. Create a new visitor account.
+Login to https://semsplus.goodwe.com/. Create a new visitor account.
 Login to the visitor account once to accept the EULA. Now you should be able to use it in this component.
 
 ## Screenies
