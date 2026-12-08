@@ -15,8 +15,10 @@
   only after three consecutive missing refreshes.
 - Keep missing inverter `pac` telemetry unknown instead of reporting `0`, and
   prevent EV charger Start/Stop commands while the charge mode is unknown.
-- Remove the legacy monitor and remote-control fallback; SEMS+ Web controls
-  now require the Web API and discovered function metadata.
+- Add account reconfiguration that validates credentials and station
+  membership, rejects duplicate stations, and reloads affected entries.
+- Remove legacy monitor, discovery, and remote-control fallback routes;
+  SEMS+ Web remains the live data and control path.
 
 ### Compatibility and limitations
 
@@ -24,7 +26,12 @@
 - Micro-inverter monitoring requires the captured `MICRO_INVERTER` device type;
   no inverter command entities are added for that device type.
 - SEMS+ control actions are no longer available through the legacy
-  `/PowerStation/SaveRemoteControlInverter` fallback.
+  `/PowerStation/SaveRemoteControlInverter` fallback, and legacy station
+  discovery and monitor endpoints are not used.
+- Legacy authentication remains available, but accounts that need station
+  monitoring or control should use the SEMS+ Web account and gateway.
+- Visitor-account setup now starts from `https://semsplus.goodwe.com/` instead
+  of the inactive SEMS portal station-specific URL.
 - Offline or waiting inverters may leave `pac` unavailable until telemetry
   becomes valid; EV Start/Stop remains blocked until a known charge mode is
   available.
@@ -43,6 +50,12 @@
   partial station snapshot availability.
 - [#343](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/343) -
   removal of the legacy monitor and control fallback.
+- [#356](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/356) -
+  account reconfiguration and EV rediscovery quality-scale follow-up.
+- [#368](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/368) -
+  visitor-account setup portal update.
+- [#344](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/344) -
+  inactive visitor-account portal path.
 
 ### Contributors
 
