@@ -1,6 +1,7 @@
 """Typed runtime records for the SEMS integration."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -185,6 +186,12 @@ class EvChargerRecord:
         factors = payload.get("factors")
         unavailable = payload.get("unavailable_sources")
         payload_dict = dict(payload)
+        if isinstance(unavailable, (set, frozenset, list, tuple)):
+            unavailable_sources = {
+                source for source in unavailable if isinstance(source, str)
+            }
+        else:
+            unavailable_sources = set()
         return cls(
             serial_number=serial_number,
             name=name if isinstance(name, str) else serial_number,
@@ -193,9 +200,7 @@ class EvChargerRecord:
             detail=detail if isinstance(detail, dict) else {},
             charge_log=charge_log if isinstance(charge_log, dict) else {},
             factors=factors if isinstance(factors, dict) else {},
-            unavailable_sources=(
-                unavailable if isinstance(unavailable, set) else set()
-            ),
+            unavailable_sources=unavailable_sources,
             charging_power=payload.get("charging_power"),
             payload=payload_dict,
         )
@@ -335,3 +340,114 @@ class SemsData:
             battery = inverter.battery(index)
             return battery.get(field) if battery is not None else None
         return None
+
+
+@dataclass(frozen=True, slots=True)
+class StationSnapshot:
+    """Typed station state plus the legacy-compatible station payload."""
+
+    station_id: str
+    data: SemsData
+    legacy_payload: dict[str, Any] = field(repr=False)
+
+    @classmethod
+    def from_payload(
+        cls,
+        payload: Any,
+        station_id: str,
+        registered_homekit_sn: Callable[[str | None], str | None],
+    ) -> StationSnapshot:
+        """Convert captured station data without changing its legacy envelope."""
+        from .normalization import normalize_station_data
+
+        if not isinstance(payload, dict):
+            normalize_station_data(payload, station_id, registered_homekit_sn)
+        legacy_payload = deepcopy(payload)
+        data = normalize_station_data(payload, station_id, registered_homekit_sn)
+        return cls(
+            station_id=station_id,
+            data=data,
+            legacy_payload=legacy_payload,
+        )
+
+    @classmethod
+    def from_legacy_payload(
+        cls,
+        payload: Any,
+        station_id: str,
+        registered_homekit_sn: Callable[[str | None], str | None],
+    ) -> StationSnapshot:
+        """Compatibility-name alias for converting a legacy station envelope."""
+        return cls.from_payload(payload, station_id, registered_homekit_sn)
+
+    @property
+    def sems_data(self) -> SemsData:
+        """Return the typed runtime state."""
+        return self.data
+
+    @property
+    def inverters(self) -> dict[str, InverterRecord]:
+        return self.data.inverters
+
+    @property
+    def batteries(self) -> dict[str, dict[str, BatteryRecord]] | None:
+        return self.data.batteries
+
+    @property
+    def battery_cabinets(self) -> tuple[BatteryCabinet, ...]:
+        return self.data.battery_cabinets
+
+    @property
+    def battery_storage_supported(self) -> bool:
+        return self.data.battery_storage_supported
+
+    @property
+    def immediate_charging(
+        self,
+    ) -> dict[str, ImmediateChargingState] | None:
+        return self.data.immediate_charging
+
+    @property
+    def ev_chargers(self) -> dict[str, EvChargerRecord] | None:
+        return self.data.ev_chargers
+
+    @property
+    def unavailable_inverter_sources(self) -> dict[str, set[str]]:
+        return self.data.unavailable_inverter_sources
+
+    @property
+    def unavailable_homekit_sources(self) -> set[str]:
+        return self.data.unavailable_homekit_sources
+
+    @property
+    def homekit(self) -> HomeKitRecord | None:
+        return self.data.homekit
+
+    @property
+    def currency(self) -> str | None:
+        return self.data.currency
+
+    def inverter(self, serial_number: str) -> InverterRecord | None:
+        return self.data.inverter(serial_number)
+
+    def battery(self, serial_number: str, cabinet_id: str) -> BatteryRecord | None:
+        return self.data.battery(serial_number, cabinet_id)
+
+    def immediate_charging_state(
+        self, serial_number: str
+    ) -> ImmediateChargingState | None:
+        return self.data.immediate_charging_state(serial_number)
+
+    def ev_charger(self, serial_number: str) -> EvChargerRecord | None:
+        return self.data.ev_charger(serial_number)
+
+    def value_at(self, path: list[str | int]) -> Any:
+        return self.data.value_at(path)
+
+    def as_legacy_payload(self) -> dict[str, Any]:
+        """Return an isolated copy of the captured legacy-compatible shape."""
+        return deepcopy(self.legacy_payload)
+
+    def to_legacy_payload(self) -> dict[str, Any]:
+        """Compatibility-name alias for the legacy station payload."""
+        return self.as_legacy_payload()

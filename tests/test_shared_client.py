@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
+from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -26,7 +27,11 @@ from custom_components.sems.const import (
     account_key,
 )
 from custom_components.sems.coordinator import SemsDataUpdateCoordinator
-from custom_components.sems.models import SemsData
+from custom_components.sems.models import (
+    BatteryCabinet,
+    InverterRecord,
+    SemsData,
+)
 from custom_components.sems.normalization import (
     normalize_battery_cabinets,
     normalize_cabinet_index,
@@ -256,6 +261,82 @@ def test_parse_battery_menu() -> None:
     assert parsed["immediate_charge"].id == "1"
 
 
+async def test_coordinator_consumes_typed_station_data_directly(
+    hass: HomeAssistant,
+) -> None:
+    """The live refresh path does not reconstruct typed data from a legacy envelope."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+    coordinator = SemsDataUpdateCoordinator(
+        hass, SemsApi(hass, MOCK_USERNAME, MOCK_PASSWORD), entry
+    )
+    typed_data = SemsData(
+        inverters={
+            "INV1": InverterRecord(
+                serial_number="INV1",
+                payload={"sn": "INV1", "status": 1},
+            )
+        },
+        currency="EUR",
+    )
+
+    with patch.object(SemsApi, "getData", return_value=typed_data):
+        result = await coordinator._async_update_data()
+
+    assert isinstance(result, SemsData)
+    assert result is not typed_data
+    assert result.inverter("INV1").value("status") == 1
+    assert result.currency == "EUR"
+
+
+async def test_malformed_optional_battery_functions_preserve_previous_data(
+    hass: HomeAssistant,
+) -> None:
+    """Malformed cabinet function payloads must not erase existing battery data."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+    coordinator = SemsDataUpdateCoordinator(
+        hass, SemsApi(hass, MOCK_USERNAME, MOCK_PASSWORD), entry
+    )
+    previous_batteries = {
+        "INV1": {
+            "battery-1": {
+                "name": "Existing battery",
+                "functions": {
+                    "immediate_charge": {
+                        "address": "40330",
+                        "id": "80017",
+                    }
+                },
+            }
+        }
+    }
+    coordinator.data = SemsData(
+        inverters={"INV1": {"sn": "INV1"}},
+        batteries=previous_batteries,
+    )
+    cabinets = (
+        BatteryCabinet(
+            serial_number="INV1",
+            index=1,
+            cabinet_id="battery-1",
+            name="Existing battery",
+        ),
+    )
+
+    with patch.object(
+        SemsApi,
+        "getBatteryGeneralFunctions",
+        return_value=[],
+    ):
+        batteries = await coordinator._async_get_battery_functions(cabinets)
+
+    assert batteries is not None
+    battery = batteries["INV1"]["battery-1"]
+    assert battery.name == "Existing battery"
+    assert battery.functions["immediate_charge"].address == "40330"
+
+
 def test_normalize_station_data_keeps_optional_shapes_typed() -> None:
     """Station normalization retains valid EV, chart, and cabinet fields."""
     data = {
@@ -438,6 +519,7 @@ async def test_coordinator_normalizes_optional_powerflow_data(
         GOODWE_SPELLING.energyStatisticsCharts: [],
         GOODWE_SPELLING.energyStatisticsTotals: [],
     }
+    original_payload = deepcopy(data)
 
     with (
         patch.object(SemsApi, "getData", return_value=data),
@@ -446,6 +528,8 @@ async def test_coordinator_normalizes_optional_powerflow_data(
         result = await coordinator._async_update_data()
 
     mock_cabinets.assert_not_called()
+    assert isinstance(result, SemsData)
+    assert data == original_payload
     assert result.inverters == {}
     assert result.homekit is not None
     assert result.homekit.value("all_time_generation") is None

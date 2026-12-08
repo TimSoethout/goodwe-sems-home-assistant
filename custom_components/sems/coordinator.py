@@ -30,13 +30,14 @@ from .models import (
     BatteryRecord,
     ImmediateChargingState,
     SemsData,
+    StationSnapshot,
 )
 from .normalization import (
     DEFAULT_IMMEDIATE_CHARGING_ADDRESSES,
     immediate_charging_candidates,
     normalize_cabinet_index,
     normalize_immediate_charging_response,
-    normalize_station_data,
+    normalize_station_snapshot,
     parse_battery_functions,
 )
 from .sems_api import (
@@ -243,14 +244,19 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                     type(err).__name__,
                 )
                 return self.data.batteries if self.data is not None else None
+            if not isinstance(functions, dict):
+                continue
             battery_general_functions.setdefault(cabinet.serial_number, {})[
                 cabinet.cabinet_id
             ] = functions
 
-        return parse_battery_functions(
+        batteries = parse_battery_functions(
             battery_general_functions,
             battery_cabinets,
         )
+        if batteries is None and self.data is not None:
+            return self.data.batteries
+        return batteries
 
     async def _async_get_immediate_charging(
         self, batteries: dict[str, dict[str, BatteryRecord]] | None
@@ -261,7 +267,7 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
 
         immediate_charging: dict[str, ImmediateChargingState] = {}
         for inverter_sn, cabinets in batteries.items():
-            state_data: Any = None
+            state_data: dict[str, Any] | None = None
             addresses = DEFAULT_IMMEDIATE_CHARGING_ADDRESSES
             # Try the IDs from the inverter's own function menu first, then the
             # built-in IDs.
@@ -287,11 +293,13 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                 result_data = normalize_immediate_charging_response(
                     immediate_charging_result
                 )
-                if result_data is not None:
+                if result_data is not None and any(
+                    address in result_data for address in candidate_addresses
+                ):
                     state_data = result_data
                     addresses = candidate_addresses
                     break
-            if not isinstance(state_data, dict):
+            if state_data is None:
                 # Leave the inverter out so its entities become unavailable
                 # instead of reporting a disabled function.
                 _LOGGER.debug(
@@ -313,7 +321,7 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
         async with self._poll_lock:
             return await self._async_update_data_unlocked()
 
-    async def _async_update_data_unlocked(self) -> SemsData:
+    async def _async_update_data_unlocked(self) -> SemsData:  # noqa: C901, PLR0912
         """Fetch data from API endpoint.
 
         This is the place to pre-process the data to lookup tables
@@ -327,11 +335,37 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                     include_last_month=self._last_month_energy_requested(),
                 )
             )
-            data = normalize_station_data(
-                data_result,
-                self.station_id,
-                self._registered_homekit_sn,
-            )
+            if isinstance(data_result, SemsData):
+                data = data_result
+            elif isinstance(data_result, StationSnapshot):
+                data = data_result.data
+            elif isinstance(data_result, dict):
+                # Test/third-party compatibility for callers that still patch
+                # or return the legacy envelope. Live API refreshes return SemsData.
+                data = normalize_station_snapshot(
+                    data_result,
+                    self.station_id,
+                    self._registered_homekit_sn,
+                ).data
+            else:
+                raise UpdateFailed(
+                    "Error communicating with API: invalid station data."
+                )
+            if isinstance(data_result, SemsData) and data.homekit is not None:
+                registered_sn = self._registered_homekit_sn(data.homekit.serial_number)
+                if registered_sn and registered_sn != data.homekit.serial_number:
+                    homekit_payload = dict(data.homekit.payload)
+                    homekit_payload["sn"] = registered_sn
+                    data = replace(
+                        data,
+                        homekit=replace(
+                            data.homekit,
+                            serial_number=registered_sn,
+                            payload=homekit_payload,
+                        ),
+                    )
+            if not data.inverters and data.homekit is None:
+                raise UpdateFailed("No data available from API")
             battery_cabinets, discovery_failed = await self._async_get_battery_cabinets(
                 data
             )

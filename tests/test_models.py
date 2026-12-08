@@ -1,5 +1,10 @@
 """Tests for typed SEMS runtime records."""
 
+from copy import deepcopy
+
+import pytest
+from homeassistant.helpers.update_coordinator import UpdateFailed
+
 from custom_components.sems.models import (
     BatteryFunction,
     BatteryRecord,
@@ -8,6 +13,13 @@ from custom_components.sems.models import (
     ImmediateChargingState,
     InverterRecord,
     SemsData,
+    StationSnapshot,
+)
+from custom_components.sems.normalization import normalize_station_snapshot
+
+from .fixtures import (
+    MOCK_GET_DATA_ACTUAL_JSON,
+    MOCK_GET_DATA_HOMEKIT_ACTUAL_JSON,
 )
 
 
@@ -182,9 +194,7 @@ def test_sems_data_accepts_typed_and_malformed_optional_records() -> None:
                 "cabinet": {
                     "name": "BAT1",
                     "functions": {
-                        "immediate_charge": BatteryFunction(
-                            address="40330", id="80017"
-                        )
+                        "immediate_charge": BatteryFunction(address="40330", id="80017")
                     },
                 }
             }
@@ -210,3 +220,146 @@ def test_sems_data_accepts_typed_and_malformed_optional_records() -> None:
     assert empty.immediate_charging_state("INV1") is None
     assert empty.ev_charger("EV1") is None
     assert empty.value_at(["INV1", "status"]) is None
+
+
+def test_station_snapshot_accepts_captured_single_inverter_payload() -> None:
+    payload = deepcopy(MOCK_GET_DATA_ACTUAL_JSON["data"])
+    original_payload = deepcopy(payload)
+    inverter_sn = payload["inverter"][0]["invert_full"]["sn"]
+
+    snapshot = normalize_station_snapshot(
+        payload,
+        "12345678-1234-5678-9abc-123456789abc",
+        lambda current_sn: current_sn,
+    )
+
+    assert isinstance(snapshot, StationSnapshot)
+    assert snapshot.sems_data is snapshot.data
+    assert snapshot.station_id == "12345678-1234-5678-9abc-123456789abc"
+    assert snapshot.inverter(inverter_sn) is not None
+    assert snapshot.inverter(inverter_sn).value("sn") == inverter_sn
+    assert snapshot.currency == "EUR"
+    assert snapshot.value_at([inverter_sn, "sn"]) == inverter_sn
+    assert snapshot.to_legacy_payload() == original_payload
+    assert snapshot.as_legacy_payload() == original_payload
+
+    isolated = snapshot.as_legacy_payload()
+    isolated["kpi"]["currency"] = "CHANGED"
+    assert snapshot.currency == "EUR"
+
+
+def test_station_snapshot_accepts_captured_homekit_payload() -> None:
+    payload = deepcopy(MOCK_GET_DATA_HOMEKIT_ACTUAL_JSON)
+    original_payload = deepcopy(payload)
+
+    snapshot = StationSnapshot.from_legacy_payload(
+        payload,
+        "12345678-1234-5678-9abc-123456789abc",
+        lambda current_sn: current_sn,
+    )
+
+    assert snapshot.homekit is not None
+    assert (
+        snapshot.homekit.serial_number
+        == "12345678-1234-5678-9abc-123456789abc-powerflow"
+    )
+    assert snapshot.to_legacy_payload() == original_payload
+
+
+def test_station_snapshot_preserves_partial_availability_and_source_payload() -> None:
+    payload = {
+        "inverter": [
+            {
+                "invert_full": {
+                    "sn": "INV1",
+                    "name": "Inverter",
+                    "etotal": 42,
+                }
+            }
+        ],
+        "kpi": {"currency": "EUR", "total_power": 42},
+        "hasPowerflow": True,
+        "powerflow": {"sn": "METER1", "load": 1351},
+        "ev_chargers": {
+            "EV1": {
+                "sn": "EV1",
+                "name": "Wallbox",
+                "unavailable_sources": ["telemetry", "detail"],
+            }
+        },
+        "unavailable_data_sources": {
+            "inverters": {"INV1": frozenset({"telemetry", "cabinets"})},
+            "homekit": frozenset({"statistics"}),
+        },
+    }
+    original_payload = deepcopy(payload)
+
+    snapshot = normalize_station_snapshot(
+        payload,
+        "12345678-1234-5678-9abc-123456789abc",
+        lambda current_sn: current_sn,
+    )
+
+    assert snapshot.inverter("INV1") is not None
+    assert snapshot.inverter("INV1").value("etotal") == 42
+    assert snapshot.currency == "EUR"
+    assert snapshot.homekit is not None
+    assert snapshot.homekit.value("load") == 1351
+    assert snapshot.unavailable_inverter_sources == {"INV1": {"telemetry", "cabinets"}}
+    assert snapshot.unavailable_homekit_sources == {"statistics"}
+    charger = snapshot.ev_charger("EV1")
+    assert charger is not None
+    assert charger.unavailable_sources == {"telemetry", "detail"}
+    assert snapshot.to_legacy_payload() == original_payload
+    assert payload == original_payload
+
+
+def test_station_snapshot_rejects_invalid_payloads() -> None:
+    with pytest.raises(UpdateFailed, match="invalid station data"):
+        normalize_station_snapshot(
+            [],
+            "12345678-1234-5678-9abc-123456789abc",
+            lambda current_sn: current_sn,
+        )
+
+
+def test_station_snapshot_exposes_enriched_runtime_fields() -> None:
+    snapshot = StationSnapshot(
+        station_id="station-1",
+        data=SemsData(
+            inverters={"INV1": {"sn": "INV1", "status": 1}},
+            batteries={
+                "INV1": {
+                    "cabinet": {
+                        "name": "BAT1",
+                        "functions": {
+                            "immediate_charge": {
+                                "address": "40330",
+                                "id": "80017",
+                            }
+                        },
+                    }
+                }
+            },
+            battery_cabinets=(),
+            battery_storage_supported=True,
+            immediate_charging={
+                "INV1": {
+                    "enabled": True,
+                    "end_charge_soc": 80,
+                    "charging_power": 2000,
+                }
+            },
+            ev_chargers={"EV1": {"sn": "EV1", "name": "Wallbox"}},
+            unavailable_inverter_sources={"INV1": {"telemetry"}},
+            unavailable_homekit_sources={"statistics"},
+        ),
+        legacy_payload={"inverter": []},
+    )
+
+    assert snapshot.battery("INV1", "cabinet") is not None
+    assert snapshot.immediate_charging_state("INV1").enabled is True
+    assert snapshot.ev_charger("EV1") is not None
+    assert snapshot.battery_storage_supported is True
+    assert snapshot.unavailable_inverter_sources == {"INV1": {"telemetry"}}
+    assert snapshot.unavailable_homekit_sources == {"statistics"}

@@ -80,7 +80,7 @@ FUNCTIONS = {
     }
 }
 
-STATES = {"sn": INVERTER_SERIAL, "data": {"47545": 1, "47546": 75, "47603": 65}}
+STATES = {"47545": 1, "47546": 75, "47603": 65}
 
 
 async def _setup_entry(
@@ -214,7 +214,12 @@ async def test_control_entities_execute_and_reject_missing_coordinator_data(
         finally:
             coordinator.data = coordinator_data
 
-    coordinator.async_set_updated_data(replace(coordinator.data, inverters={}))
+    coordinator.async_set_updated_data(
+        replace(
+            coordinator.data,
+            inverters={},
+        )
+    )
     await hass.async_block_till_done()
     assert not inverter_switch.available
     assert not battery_switch.available
@@ -780,10 +785,16 @@ async def test_battery_number_rejected_credentials_start_reauth(
     assert len(_reauth_flows(hass, entry)) == 1
 
 
-async def test_direct_state_dictionary_is_read(hass: HomeAssistant) -> None:
-    """The SEMS web API returns the state dictionary without a data envelope."""
+async def test_enveloped_state_dictionary_is_read(hass: HomeAssistant) -> None:
+    """A {"data": {...}} envelope is accepted as well as the direct dictionary."""
     await _setup_entry(
-        hass, states={"return_value": {"47545": 1, "47546": 75, "47603": 65}}
+        hass,
+        states={
+            "return_value": {
+                "sn": INVERTER_SERIAL,
+                "data": {"47545": 1, "47546": 75, "47603": 65},
+            }
+        },
     )
 
     assert (
@@ -977,3 +988,54 @@ async def test_malformed_menu_falls_back_to_the_built_in_read(
         80,
         10,
     )
+
+
+async def test_state_without_candidate_addresses_is_skipped(
+    hass: HomeAssistant,
+) -> None:
+    """A non-empty state with none of the candidate addresses is not accepted."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+    batteries = {
+        INVERTER_SERIAL: {
+            "1": _record(
+                stop_charging=_function("47500", "s"),
+                end_charge_soc=_function("47546", "b"),
+                bat_immediate_charge_power=_function("47603", "c"),
+            )
+        }
+    }
+    responses = [
+        {"unrelated": 1},
+        {"47545": 1, "47546": 70, "47603": 20},
+    ]
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        side_effect=responses,
+    ) as read_state:
+        result = await coordinator._async_get_immediate_charging(batteries)
+
+    assert read_state.call_count == 2
+    state = result[INVERTER_SERIAL]
+    assert (state.enabled, state.end_charge_soc, state.charging_power) == (
+        True,
+        70,
+        20,
+    )
+
+
+async def test_state_without_any_known_address_is_unavailable(
+    hass: HomeAssistant,
+) -> None:
+    """When every candidate returns foreign state the inverter is left out."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        return_value={"unrelated": 1},
+    ):
+        result = await coordinator._async_get_immediate_charging(_menu_batteries())
+
+    assert result == {}
