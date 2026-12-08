@@ -18,17 +18,22 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.sems import (
-    SemsDataUpdateCoordinator,
-    _device_config_entry_ids,
-    _normalize_battery_cabinets,
-    _normalize_cabinet_index,
-    _normalize_station_data,
-    _parse_battery_menu,
-    _shared_clients,
+from custom_components.sems import _device_config_entry_ids
+from custom_components.sems.const import (
+    CONF_STATION_ID,
+    DOMAIN,
+    GOODWE_SPELLING,
+    account_key,
 )
-from custom_components.sems.const import CONF_STATION_ID, DOMAIN, GOODWE_SPELLING
+from custom_components.sems.coordinator import SemsDataUpdateCoordinator
 from custom_components.sems.models import SemsData
+from custom_components.sems.normalization import (
+    normalize_battery_cabinets,
+    normalize_cabinet_index,
+    normalize_station_data,
+    parse_battery_menu,
+)
+from custom_components.sems.runtime import _shared_clients
 from custom_components.sems.sems_api import (
     OutOfRetries,
     SemsApi,
@@ -181,10 +186,10 @@ async def test_coordinator_requests_reauth(hass: HomeAssistant) -> None:
 
 def test_normalize_cabinet_index() -> None:
     """Cabinet indices use an integer API contract."""
-    assert _normalize_cabinet_index(3) == 3
-    assert _normalize_cabinet_index("4") == 4
-    assert _normalize_cabinet_index("not-a-number") == 0
-    assert _normalize_cabinet_index(True) == 0
+    assert normalize_cabinet_index(3) == 3
+    assert normalize_cabinet_index("4") == 4
+    assert normalize_cabinet_index("not-a-number") == 0
+    assert normalize_cabinet_index(True) == 0
 
 
 def test_normalize_prefetched_battery_cabinets() -> None:
@@ -200,7 +205,7 @@ def test_normalize_prefetched_battery_cabinets() -> None:
         }
     }
 
-    cabinets = _normalize_battery_cabinets(data)
+    cabinets = normalize_battery_cabinets(data)
 
     assert len(cabinets) == 1
     assert cabinets[0].serial_number == "INV1"
@@ -212,25 +217,24 @@ def test_normalize_prefetched_battery_cabinets() -> None:
 def test_normalize_station_data_rejects_non_mapping() -> None:
     """The API envelope itself must be a mapping."""
     with pytest.raises(UpdateFailed, match="invalid station data"):
-        _normalize_station_data([], MOCK_STATION_ID_1, lambda current_sn: current_sn)
+        normalize_station_data([], MOCK_STATION_ID_1, lambda current_sn: current_sn)
 
 
 def test_parse_battery_menu() -> None:
     """Battery menu parsing ignores malformed and unsupported entries."""
-    assert _parse_battery_menu({}) == {}
-    assert _parse_battery_menu({"functionMenus": {"children": None}}) == {}
+    assert parse_battery_menu({}) == {}
+    assert parse_battery_menu({"functionMenus": {"children": None}}) == {}
     assert (
-        _parse_battery_menu({"functionMenus": {"children": [{"functions": None}]}})
-        == {}
+        parse_battery_menu({"functionMenus": {"children": [{"functions": None}]}}) == {}
     )
     assert (
-        _parse_battery_menu(
+        parse_battery_menu(
             {"functionMenus": {"children": [None, {"functions": [None, {}]}]}}
         )
         == {}
     )
 
-    parsed = _parse_battery_menu(
+    parsed = parse_battery_menu(
         {
             "functionMenus": {
                 "children": [
@@ -248,7 +252,8 @@ def test_parse_battery_menu() -> None:
             }
         }
     )
-    assert parsed["immediate_charge"] == {"address": "47545", "id": "1"}
+    assert parsed["immediate_charge"].address == "47545"
+    assert parsed["immediate_charge"].id == "1"
 
 
 def test_normalize_station_data_keeps_optional_shapes_typed() -> None:
@@ -272,20 +277,22 @@ def test_normalize_station_data_keeps_optional_shapes_typed() -> None:
         "ev_chargers": {"CHG1": {"sn": "CHG1"}},
     }
 
-    normalized = _normalize_station_data(
+    normalized = normalize_station_data(
         data,
         MOCK_STATION_ID_1,
         lambda current_sn: current_sn,
     )
 
-    assert normalized.inverters["INV1"]["sn"] == "INV1"
+    assert normalized.inverter("INV1").value("sn") == "INV1"
     assert normalized.currency == "EUR"
     assert normalized.battery_storage_supported
     assert normalized.battery_cabinets[0].index == 1
-    assert normalized.ev_chargers == {"CHG1": {"sn": "CHG1"}}
+    charger = normalized.ev_charger("CHG1")
+    assert charger is not None
+    assert charger.as_dict() == {"sn": "CHG1"}
     assert normalized.homekit is not None
-    assert normalized.homekit["Charts_sum"] == 0.5
-    assert normalized.homekit["Totals_buy"] == 42
+    assert normalized.homekit.value("Charts_sum") == 0.5
+    assert normalized.homekit.value("Totals_buy") == 42
 
 
 @pytest.mark.parametrize(
@@ -401,8 +408,11 @@ async def test_optional_cabinet_failure_keeps_station_data(
     ):
         result = await coordinator._async_update_data()
 
-    assert result.inverters["GW0000SN000TEST1"]["sn"] == "GW0000SN000TEST1"
-    assert result.batteries == previous_batteries
+    assert result.inverter("GW0000SN000TEST1").value("sn") == "GW0000SN000TEST1"
+    battery = result.battery("GW0000SN000TEST1", "battery-1")
+    assert battery is not None
+    assert battery.name == "Existing battery"
+    assert battery.functions == {}
 
 
 async def test_coordinator_normalizes_optional_powerflow_data(
@@ -438,8 +448,8 @@ async def test_coordinator_normalizes_optional_powerflow_data(
     mock_cabinets.assert_not_called()
     assert result.inverters == {}
     assert result.homekit is not None
-    assert result.homekit["all_time_generation"] is None
-    assert result.homekit[GOODWE_SPELLING.hasEnergyStatisticsCharts] is True
+    assert result.homekit.value("all_time_generation") is None
+    assert result.homekit.value(GOODWE_SPELLING.hasEnergyStatisticsCharts) is True
 
 
 async def test_entries_of_one_account_share_one_client(hass: HomeAssistant) -> None:
@@ -569,6 +579,51 @@ async def test_failed_setup_releases_client(hass: HomeAssistant) -> None:
     assert not hass.data[DOMAIN]["clients"]
     # Cancel the scheduled setup retry.
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_reconfigure_username_release_removes_old_shared_client(
+    hass: HomeAssistant,
+) -> None:
+    """Username reconfigure releases the old account client before reload."""
+    entry_1 = _entry(MOCK_STATION_ID_1)
+    entry_2 = _entry(MOCK_STATION_ID_2)
+    for entry in (entry_1, entry_2):
+        entry.add_to_hass(hass)
+
+    with _mock_api():
+        assert await hass.config_entries.async_setup(entry_1.entry_id)
+        await hass.async_block_till_done()
+
+    old_key = account_key(MOCK_USERNAME)
+    assert old_key in _shared_clients(hass)
+
+    result = await entry_1.start_reconfigure_flow(hass)
+    with (
+        patch.object(SemsApi, "test_authentication", return_value=True),
+        patch.object(
+            SemsApi,
+            "getPowerStationIds",
+            return_value=[MOCK_STATION_ID_1],
+        ),
+        patch("custom_components.sems.async_setup_entry", return_value=True),
+        patch.object(SemsApi, "close") as mock_close,
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "new@example.com",
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_1,
+            },
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] == FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert old_key not in _shared_clients(hass)
+    assert entry_1.data[CONF_USERNAME] == "new@example.com"
+    assert entry_2.data[CONF_USERNAME] == "new@example.com"
+    assert mock_close.call_count == 2
 
 
 async def test_reauth_updates_all_entries_of_the_account(

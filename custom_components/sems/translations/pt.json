@@ -2,13 +2,16 @@
     "config": {
         "abort": {
             "already_configured": "Dispositivo já configurado",
-            "reauth_successful": "Reautenticação efetuada com sucesso"
+            "reauth_successful": "Reautenticação efetuada com sucesso",
+            "reconfigure_successful": "Conta e central atualizadas"
         },
         "error": {
             "cannot_connect": "Falha na ligação",
             "invalid_auth": "Autenticação Inválida",
             "unknown": "Erro inesperado",
             "no_stations_found": "Nenhuma central de energia encontrada para esta conta",
+            "station_not_available": "A central selecionada não está disponível para esta conta",
+            "station_already_configured": "A central selecionada já está configurada",
             "rate_limited": "O SEMS está a limitar os pedidos desta conta. Tente novamente dentro de {retry_after} segundos."
         },
         "step": {
@@ -24,6 +27,15 @@
                 "description": "O SEMS rejeitou as credenciais de {username}. Introduza a palavra-passe atual; todas as centrais desta conta serão atualizadas.",
                 "data": {
                     "password": "Password"
+                }
+            },
+            "reconfigure": {
+                "title": "Reconfigurar GoodWe SEMS",
+                "description": "Atualize as credenciais da conta e a central desta entrada.",
+                "data": {
+                    "username": "Nome de Utilizador",
+                    "password": "Password",
+                    "powerstation_id": "ID da central"
                 }
             }
         }

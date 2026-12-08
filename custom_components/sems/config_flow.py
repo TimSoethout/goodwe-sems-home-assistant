@@ -12,6 +12,8 @@ from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL, CONF_USERNAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 
 from .const import (
     CONF_STATION_ID,
@@ -24,6 +26,7 @@ from .const import (
     redact_value,
     scan_interval_seconds,
 )
+from .runtime import _async_release_api
 from .sems_api import SemsApi, SemsRateLimitedError
 
 _LOGGER = logging.getLogger(__name__)
@@ -236,6 +239,123 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=STEP_REAUTH_DATA_SCHEMA,
             description_placeholders=placeholders,
             errors=errors,
+        )
+
+    async def _async_validate_reconfigure(
+        self, username: str, password: str
+    ) -> tuple[list[str] | None, dict[str, str], dict[str, str]]:
+        """Validate reconfigure credentials and discover available stations."""
+        api: SemsApi | None = None
+        try:
+            api = await validate_credentials(
+                self.hass,
+                {CONF_USERNAME: username, CONF_PASSWORD: password},
+            )
+            raw_ids = await self.hass.async_add_executor_job(api.getPowerStationIds)
+            return _normalize_station_ids(raw_ids), {}, {}
+        except CannotConnect:
+            return None, {"base": "cannot_connect"}, {}
+        except InvalidAuth:
+            return None, {"base": "invalid_auth"}, {}
+        except SemsRateLimitedError as err:
+            return None, {"base": "rate_limited"}, {"retry_after": str(err.retry_after)}
+        except HomeAssistantError:
+            return None, {"base": "cannot_connect"}, {}
+        except Exception as err:  # pylint: disable=broad-except
+            _LOGGER.error(
+                "Unexpected reconfiguration exception (%s)", type(err).__name__
+            )
+            return None, {"base": "unknown"}, {}
+        finally:
+            if api is not None:
+                await self.hass.async_add_executor_job(api.close)
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Update account credentials and the selected station."""
+        reconfigure_entry = self._get_reconfigure_entry()
+        current_username = reconfigure_entry.data[CONF_USERNAME]
+        current_station_id = reconfigure_entry.data[CONF_STATION_ID]
+        errors: dict[str, str] = {}
+        placeholders: dict[str, str] = {}
+
+        if user_input is not None:
+            username = str(user_input[CONF_USERNAME]).strip()
+            password = user_input[CONF_PASSWORD]
+            station_id = str(user_input[CONF_STATION_ID]).strip()
+            station_ids, errors, placeholders = await self._async_validate_reconfigure(
+                username, password
+            )
+
+            if station_ids is not None:
+                if not station_ids:
+                    errors["base"] = "no_stations_found"
+                elif station_id not in station_ids:
+                    errors["base"] = "station_not_available"
+                else:
+                    duplicate = any(
+                        entry.entry_id != reconfigure_entry.entry_id
+                        and (
+                            entry.unique_id == station_id
+                            or entry.data.get(CONF_STATION_ID) == station_id
+                        )
+                        for entry in self.hass.config_entries.async_entries(DOMAIN)
+                    )
+                    if duplicate:
+                        errors["base"] = "station_already_configured"
+                    else:
+                        old_entries = _account_entries(self.hass, current_username)
+                        for entry in old_entries:
+                            await _async_release_api(self.hass, entry)
+
+                        if station_id != current_station_id:
+                            ent_reg = er.async_get(self.hass)
+                            ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
+                            dev_reg = dr.async_get(self.hass)
+                            dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
+
+                        for entry in old_entries:
+                            if entry.entry_id == reconfigure_entry.entry_id:
+                                continue
+                            self.hass.config_entries.async_update_entry(
+                                entry,
+                                data={
+                                    **entry.data,
+                                    CONF_USERNAME: username,
+                                    CONF_PASSWORD: password,
+                                },
+                            )
+                            self.hass.config_entries.async_schedule_reload(
+                                entry.entry_id
+                            )
+
+                        self.hass.config_entries.async_update_entry(
+                            reconfigure_entry,
+                            title=f"Inverter {station_id}",
+                            unique_id=station_id,
+                            data={
+                                **reconfigure_entry.data,
+                                CONF_USERNAME: username,
+                                CONF_PASSWORD: password,
+                                CONF_STATION_ID: station_id,
+                            },
+                        )
+                        return self.async_update_reload_and_abort(
+                            reconfigure_entry,
+                            reason="reconfigure_successful",
+                        )
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required(CONF_USERNAME, default=current_username): str,
+                    probatio.Required(CONF_PASSWORD): str,
+                    probatio.Required(CONF_STATION_ID, default=current_station_id): str,
+                }
+            ),
+            errors=errors,
+            description_placeholders=placeholders,
         )
 
     @staticmethod

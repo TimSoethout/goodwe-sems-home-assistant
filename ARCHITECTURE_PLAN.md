@@ -16,8 +16,8 @@ The integration connects Home Assistant config entries to GoodWe SEMS/SEMS+
 stations. It uses SEMS+ Web for station discovery and normal monitoring. The
 legacy monitor endpoint is not part of the live coordinator data path.
 
-Legacy authentication and control paths remain compatibility mechanisms. Do
-not remove them until account, region, and device coverage is verified. The
+Legacy authentication remains a compatibility mechanism. Legacy monitor and
+control paths are not used. The
 current user-facing setup and control behavior is documented in
 [`README.md`](./README.md).
 
@@ -35,7 +35,10 @@ current user-facing setup and control behavior is documented in
    scan interval. It converts the API response to `SemsData`, indexing
    inverter-like devices by serial number and retaining optional battery,
    immediate-charging, HomeKit/power-flow, EV-charger, currency, and source
-   availability data.
+   availability data. Refresh orchestration lives in
+   `custom_components/sems/coordinator.py`; station payload validation and
+   shape adaptation live in `normalization.py`; typed runtime records live in
+   `models.py`; config-entry and shared-account state live in `runtime.py`.
 4. **Sensor and switch platforms** consume coordinator data. Sensors are
    declared with value paths; controls call `SemsApi` and request a coordinator
    refresh after a successful command.
@@ -150,8 +153,8 @@ additional evidence.
 
 ## Controls
 
-- Inverter start/stop uses the SEMS+ Web remote-control API when the account
-  has permission, with legacy control retained as a compatibility fallback.
+- Inverter start/stop uses only the SEMS+ Web remote-control API when the account
+  has permission.
   Do not create the Inverter Control switch for dongles or battery racks.
 - Discover the per-device menu ID with `getAllDeviceFunctionTabs`, then retrieve
   its functions with `getDeviceFunctionTabMenus`. The detail endpoint requires

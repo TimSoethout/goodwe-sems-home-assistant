@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.components.number import NumberDeviceClass, NumberEntity, NumberMode
@@ -29,6 +30,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -36,6 +38,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import SemsCoordinator
 from .const import DOMAIN, parse_float, redact_sensitive_text
+from .models import EvChargerRecord
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -52,6 +55,17 @@ _EV_CHARGER_CHARGING_STATUS = 6
 
 # SEMS+ charge modes, as listed by the Web UI mode selector (translated options).
 EV_CHARGE_MODES = {0: "fast", 1: "pv", 2: "pv_battery"}
+
+_MISSING_REFRESHES_BEFORE_RETIRE = 3
+
+
+@dataclass(frozen=True, slots=True)
+class DynamicEntityReconciliation:
+    """Explicit contract for entities reconciled by a coordinator factory."""
+
+    entities: tuple[Entity, ...]
+    missing_refreshes_before_retire: int = _MISSING_REFRESHES_BEFORE_RETIRE
+
 
 # Unit -> (device class, HA unit, state class) for dynamic factor sensors.
 _UNIT_MAP: dict[str, tuple[SensorDeviceClass | None, str, SensorStateClass]] = {
@@ -101,15 +115,27 @@ _UNIT_MAP: dict[str, tuple[SensorDeviceClass | None, str, SensorStateClass]] = {
 
 
 def device_info_for_ev_charger(
-    serial_number: str, charger: dict[str, Any]
+    serial_number: str, charger: EvChargerRecord | dict[str, Any]
 ) -> DeviceInfo:
     """Build device info for an EV charger."""
-    model = (charger.get("mode_info") or {}).get("productModel") or charger.get(
-        "subtype"
+    mode_info = (
+        charger.mode_info
+        if isinstance(charger, EvChargerRecord)
+        else (charger.get("mode_info") or {})
+    )
+    model = mode_info.get("productModel") or (
+        charger.subtype
+        if isinstance(charger, EvChargerRecord)
+        else charger.get("subtype")
+    )
+    name = (
+        charger.name
+        if isinstance(charger, EvChargerRecord)
+        else (charger.get("name") or serial_number)
     )
     return DeviceInfo(
         identifiers={(DOMAIN, serial_number)},
-        name=f"EV Charger {charger.get('name') or serial_number}",
+        name=f"EV Charger {name}",
         manufacturer="GoodWe",
         model=model or "EV Charger",
         serial_number=serial_number,
@@ -121,6 +147,15 @@ def _factor_name(code: str, alias: str) -> str:
     text = alias if alias and alias != code else code
     text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text.replace(":", " "))
     return " ".join(part.capitalize() for part in re.split(r"[_\s-]+", text) if part)
+
+
+def _ev_charger_record(
+    serial_number: str, charger: EvChargerRecord | dict[str, Any]
+) -> EvChargerRecord:
+    """Adapt legacy dict-shaped test and compatibility data to a typed record."""
+    if isinstance(charger, EvChargerRecord):
+        return charger
+    return EvChargerRecord.from_payload(serial_number, charger)
 
 
 class _EvChargerEntity(CoordinatorEntity[SemsCoordinator]):
@@ -143,24 +178,52 @@ class _EvChargerEntity(CoordinatorEntity[SemsCoordinator]):
             serial_number, self._charger
         )
 
+    def reconcile_from(self, replacement: _EvChargerEntity) -> None:
+        """Update stable entity metadata from a freshly constructed entity."""
+        self._sources = replacement._sources
+        self._attr_device_info = replacement._attr_device_info
+        for attr in (
+            "_attr_name",
+            "_attr_translation_key",
+            "_attr_options",
+            "_attr_native_unit_of_measurement",
+            "_attr_native_min_value",
+            "_attr_native_max_value",
+            "_attr_native_step",
+            "_attr_device_class",
+            "_attr_state_class",
+            "_attr_icon",
+        ):
+            if hasattr(replacement, attr):
+                setattr(self, attr, getattr(replacement, attr))
+
     @property
-    def _charger(self) -> dict[str, Any]:
-        return (self.coordinator.data.ev_chargers or {}).get(self.serial_number, {})
+    def _charger(self) -> EvChargerRecord:
+        raw = (self.coordinator.data.ev_chargers or {}).get(self.serial_number)
+        if raw is None:
+            return EvChargerRecord(
+                serial_number=self.serial_number, name=self.serial_number
+            )
+        return _ev_charger_record(self.serial_number, raw)
 
     @property
     def available(self) -> bool:
         """Return False when the charger or one of its data sources is missing."""
         charger = self._charger
+        raw = (self.coordinator.data.ev_chargers or {}).get(self.serial_number)
         return (
             super().available
-            and bool(charger)
-            and not set(self._sources) & charger.get("unavailable_sources", set())
+            and raw is not None
+            and not set(self._sources) & charger.unavailable_sources
         )
 
     @property
     def _work_status(self) -> int | None:
+        value = self._charger.charge_log.get("workStu")
+        if value is None:
+            return None
         try:
-            return int(self._charger.get("charge_log", {}).get("workStu"))
+            return int(value)
         except TypeError, ValueError:
             return None
 
@@ -169,20 +232,33 @@ class _EvChargerEntity(CoordinatorEntity[SemsCoordinator]):
         # The current mode is reported by ev-charger/detail; fall back to the
         # mode settings response for older data.
         for source in ("detail", "mode_info"):
-            value = self._charger.get(source, {}).get("chargeMode")
+            source_payload = (
+                self._charger.detail if source == "detail" else self._charger.mode_info
+            )
+            value = source_payload.get("chargeMode")
+            if value is None:
+                continue
             try:
                 return int(value)
             except TypeError, ValueError:
                 continue
         return None
 
-    async def _async_command(self, method: Any, *args: Any) -> None:
-        mode_info = self._charger.get("mode_info", {})
-        product_model = mode_info.get("productModel")
+    async def _async_command(
+        self, method: Any, *args: Any, require_charge_mode: bool = False
+    ) -> None:
+        product_model = self._charger.mode_info.get("productModel")
         if not product_model:
             raise HomeAssistantError(
                 f"Unable to control {redact_sensitive_text(self.entity_id or 'EV charger')}: charger model is unknown"
             )
+        if require_charge_mode:
+            mode = self._mode
+            if mode is None:
+                raise HomeAssistantError(
+                    f"Unable to control {redact_sensitive_text(self.entity_id or 'EV charger')}: charge mode is unknown"
+                )
+            args = (mode, *args)
         await self.coordinator.async_control(
             method,
             self.coordinator.station_id,
@@ -213,7 +289,7 @@ class EvChargerStatusSensor(_EvChargerEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        charge_log = self._charger.get("charge_log", {})
+        charge_log = self._charger.charge_log
         attributes = {
             "work_status_code": charge_log.get("workStu"),
             "plug_status_code": charge_log.get("status"),
@@ -242,7 +318,7 @@ class EvChargerPlugSensor(_EvChargerEntity, SensorEntity):
 
     @property
     def native_value(self) -> str | None:
-        status = self._charger.get("charge_log", {}).get("status")
+        status = self._charger.charge_log.get("status")
         if status is None:
             return None
         try:
@@ -265,7 +341,7 @@ class EvChargerPowerSensor(_EvChargerEntity, SensorEntity):
 
     @property
     def native_value(self) -> float | None:
-        return self._charger.get("charging_power")
+        return parse_float(self._charger.charging_power)
 
 
 # Last session values (`chargeLog`): field -> (translation key, unit, class, state).
@@ -332,7 +408,7 @@ class EvChargerSessionSensor(_EvChargerEntity, SensorEntity):
 
     @property
     def native_value(self) -> float | None:
-        value = self._charger.get("charge_log", {}).get(self._field)
+        value = self._charger.charge_log.get(self._field)
         return parse_float(value)
 
 
@@ -353,6 +429,7 @@ class EvChargerFactorSensor(_EvChargerEntity, SensorEntity):
         if source := factor.get("source"):
             self._sources = (source,)
         unit = str(factor.get("unit") or "").strip()
+        self._initial_unit = unit
         if mapped := _UNIT_MAP.get(unit.lower()):
             device_class, native_unit, state_class = mapped
             self._attr_device_class = device_class
@@ -362,8 +439,34 @@ class EvChargerFactorSensor(_EvChargerEntity, SensorEntity):
             self._attr_native_unit_of_measurement = unit
 
     @property
+    def _live_unit(self) -> str:
+        factor = self._charger.factors.get(self._code)
+        if factor is None:
+            return self._initial_unit
+        return str(factor.get("unit") or "").strip()
+
+    @property
+    def device_class(self) -> SensorDeviceClass | None:
+        if mapped := _UNIT_MAP.get(self._live_unit.lower()):
+            return mapped[0]
+        return None
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        unit = self._live_unit
+        if mapped := _UNIT_MAP.get(unit.lower()):
+            return mapped[1]
+        return unit or None
+
+    @property
+    def state_class(self) -> SensorStateClass | None:
+        if mapped := _UNIT_MAP.get(self._live_unit.lower()):
+            return mapped[2]
+        return None
+
+    @property
     def native_value(self) -> float | None:
-        factor = self._charger.get("factors", {}).get(self._code)
+        factor = self._charger.factors.get(self._code)
         return factor.get("value") if factor else None
 
 
@@ -384,12 +487,14 @@ class EvChargerChargingSwitch(_EvChargerEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._async_command(
-            self.coordinator.sems_api.startEvCharging, self._mode or 0
+            self.coordinator.sems_api.startEvCharging,
+            require_charge_mode=True,
         )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._async_command(
-            self.coordinator.sems_api.stopEvCharging, self._mode or 0
+            self.coordinator.sems_api.stopEvCharging,
+            require_charge_mode=True,
         )
 
 
@@ -414,7 +519,7 @@ class EvChargeModeSelect(_EvChargerEntity, SelectEntity):
         await self._async_command(
             self.coordinator.sems_api.setEvChargeMode,
             mode,
-            self._charger.get("detail", {}),
+            self._charger.detail,
         )
 
 
@@ -478,7 +583,7 @@ class EvChargerConfigSwitch(_EvChargerEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
-        value = self._charger.get("detail", {}).get(self._field)
+        value = self._charger.detail.get(self._field)
         return None if value is None else bool(value)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -505,6 +610,8 @@ class EvChargerConfigNumber(_EvChargerEntity, NumberEntity):
         super().__init__(coordinator, serial_number, f"config-{field}")
         self._field = field
         key, unit, range_key, step = EV_CHARGER_CONFIG_NUMBERS[field]
+        self._range_key = range_key
+        self._unit = unit
         self._attr_translation_key = key
         self._attr_native_unit_of_measurement = unit
         self._attr_native_step = step
@@ -519,23 +626,32 @@ class EvChargerConfigNumber(_EvChargerEntity, NumberEntity):
 
     def _range(self, range_key: str | None, unit: str) -> tuple[float, float]:
         """Return the allowed range like the Web UI does."""
-        mode_info = self._charger.get("mode_info", {})
-        rated = parse_float(mode_info.get("ratedPower")) or 0.0
+        rated = parse_float(self._charger.mode_info.get("ratedPower")) or 0.0
         if not rated:
             rated = 22.0
         if range_key is None:
             # Output power: 1.4 kW minimum for single-phase 7 kW chargers,
             # 4.2 kW for three-phase 11/22 kW ones.
             return (1.4 if rated == 7 else 4.2 if rated in (11, 22) else 0.0), rated
-        ranges = (mode_info.get("controlItemRanges") or {}).get(range_key) or {}
+        ranges = (self._charger.mode_info.get("controlItemRanges") or {}).get(
+            range_key
+        ) or {}
         default_max = 63.0 if unit == UnitOfElectricCurrent.AMPERE else max(rated, 22.0)
         min_value = parse_float(ranges.get("min")) or 0.0
         max_value = parse_float(ranges.get("max")) or default_max
         return min_value, max_value
 
     @property
+    def native_min_value(self) -> float:
+        return self._range(self._range_key, self._unit)[0]
+
+    @property
+    def native_max_value(self) -> float:
+        return self._range(self._range_key, self._unit)[1]
+
+    @property
     def native_value(self) -> float | None:
-        value = self._charger.get("detail", {}).get(self._field)
+        value = self._charger.detail.get(self._field)
         return parse_float(value)
 
     async def async_set_native_value(self, value: float) -> None:
@@ -548,28 +664,32 @@ class EvChargerConfigNumber(_EvChargerEntity, NumberEntity):
 
 def ev_charger_numbers(coordinator: SemsCoordinator) -> list[NumberEntity]:
     """Return "More Control" numbers reported by each charger."""
-    return [
-        EvChargerConfigNumber(coordinator, serial_number, field)
-        for serial_number, charger in (coordinator.data.ev_chargers or {}).items()
-        for field in EV_CHARGER_CONFIG_NUMBERS
-        if charger.get("detail", {}).get(field) is not None
-    ]
+    numbers: list[NumberEntity] = []
+    for serial_number, raw_charger in (coordinator.data.ev_chargers or {}).items():
+        charger = _ev_charger_record(serial_number, raw_charger)
+        numbers.extend(
+            EvChargerConfigNumber(coordinator, serial_number, field)
+            for field in EV_CHARGER_CONFIG_NUMBERS
+            if charger.detail.get(field) is not None
+        )
+    return numbers
 
 
 def ev_charger_sensors(coordinator: SemsCoordinator) -> list[SensorEntity]:
     """Return sensor entities for all discovered EV chargers."""
     sensors: list[SensorEntity] = []
-    for serial_number, charger in (coordinator.data.ev_chargers or {}).items():
+    for serial_number, raw_charger in (coordinator.data.ev_chargers or {}).items():
+        charger = _ev_charger_record(serial_number, raw_charger)
         sensors.append(EvChargerStatusSensor(coordinator, serial_number))
         sensors.append(EvChargerPlugSensor(coordinator, serial_number))
-        if "charging_power" in charger:
+        if charger.charging_power is not None:
             sensors.append(EvChargerPowerSensor(coordinator, serial_number))
         sensors.extend(
             EvChargerSessionSensor(coordinator, serial_number, field)
             for field in EV_CHARGER_SESSION_SENSORS
-            if charger.get("charge_log", {}).get(field) is not None
+            if charger.charge_log.get(field) is not None
         )
-        for code, factor in charger.get("factors", {}).items():
+        for code, factor in charger.factors.items():
             sensors.append(
                 EvChargerFactorSensor(coordinator, serial_number, code, factor)
             )
@@ -579,12 +699,13 @@ def ev_charger_sensors(coordinator: SemsCoordinator) -> list[SensorEntity]:
 def ev_charger_switches(coordinator: SemsCoordinator) -> list[SwitchEntity]:
     """Return charging switches for all discovered EV chargers."""
     switches: list[SwitchEntity] = []
-    for serial_number, charger in (coordinator.data.ev_chargers or {}).items():
+    for serial_number, raw_charger in (coordinator.data.ev_chargers or {}).items():
+        charger = _ev_charger_record(serial_number, raw_charger)
         switches.append(EvChargerChargingSwitch(coordinator, serial_number))
         switches.extend(
             EvChargerConfigSwitch(coordinator, serial_number, field)
             for field in EV_CHARGER_CONFIG_SWITCHES
-            if charger.get("detail", {}).get(field) is not None
+            if charger.detail.get(field) is not None
         )
     return switches
 
@@ -595,6 +716,34 @@ def ev_charger_selects(coordinator: SemsCoordinator) -> list[SelectEntity]:
         EvChargeModeSelect(coordinator, serial_number)
         for serial_number in coordinator.data.ev_chargers or {}
     ]
+
+
+def ev_charger_sensors_reconciliation(
+    coordinator: SemsCoordinator,
+) -> DynamicEntityReconciliation:
+    """Build the EV sensor reconciliation snapshot."""
+    return DynamicEntityReconciliation(tuple(ev_charger_sensors(coordinator)))
+
+
+def ev_charger_switches_reconciliation(
+    coordinator: SemsCoordinator,
+) -> DynamicEntityReconciliation:
+    """Build the EV switch reconciliation snapshot."""
+    return DynamicEntityReconciliation(tuple(ev_charger_switches(coordinator)))
+
+
+def ev_charger_numbers_reconciliation(
+    coordinator: SemsCoordinator,
+) -> DynamicEntityReconciliation:
+    """Build the EV number reconciliation snapshot."""
+    return DynamicEntityReconciliation(tuple(ev_charger_numbers(coordinator)))
+
+
+def ev_charger_selects_reconciliation(
+    coordinator: SemsCoordinator,
+) -> DynamicEntityReconciliation:
+    """Build the EV select reconciliation snapshot."""
+    return DynamicEntityReconciliation(tuple(ev_charger_selects(coordinator)))
 
 
 def async_add_coordinator_entities(
@@ -621,3 +770,108 @@ def async_add_coordinator_entities(
 
     add_new_entities()
     entry.async_on_unload(coordinator.async_add_listener(add_new_entities))
+
+
+def _source_unavailable_retains_entity(
+    coordinator: SemsCoordinator,
+    entity: Entity,
+) -> bool:
+    """Return whether a missing dynamic entity's source is unavailable."""
+    if not isinstance(entity, _EvChargerEntity):
+        return False
+    chargers = coordinator.data.ev_chargers or {}
+    charger = chargers.get(entity.serial_number)
+    if isinstance(charger, EvChargerRecord):
+        unavailable_sources = charger.unavailable_sources
+    elif isinstance(charger, dict):
+        unavailable_sources = charger.get("unavailable_sources")
+        if not isinstance(unavailable_sources, set):
+            unavailable_sources = set()
+    else:
+        return False
+    return bool(set(entity._sources) & unavailable_sources)
+
+
+def _update_dynamic_entities(
+    tracked: dict[str, Entity],
+    missing_refreshes: dict[str, int],
+    desired: dict[str, Entity],
+) -> list[Entity]:
+    """Add or update tracked dynamic entities and reset present refresh counts."""
+    to_add: list[Entity] = []
+    for unique_id, replacement in desired.items():
+        existing = tracked.get(unique_id)
+        if existing is None:
+            tracked[unique_id] = replacement
+            to_add.append(replacement)
+            continue
+        if isinstance(existing, _EvChargerEntity) and isinstance(
+            replacement, _EvChargerEntity
+        ):
+            existing.reconcile_from(replacement)
+        missing_refreshes.pop(unique_id, None)
+    return to_add
+
+
+def _retire_missing_dynamic_entities(
+    coordinator: SemsCoordinator,
+    entry: ConfigEntry,
+    tracked: dict[str, Entity],
+    missing_refreshes: dict[str, int],
+    desired: dict[str, Entity],
+    plan: DynamicEntityReconciliation,
+) -> None:
+    """Retire dynamic entities absent beyond the stable-refresh policy."""
+    for unique_id, existing in tuple(tracked.items()):
+        if unique_id in desired:
+            continue
+        if _source_unavailable_retains_entity(coordinator, existing):
+            missing_refreshes.pop(unique_id, None)
+            continue
+        missing_refreshes[unique_id] = missing_refreshes.get(unique_id, 0) + 1
+        if missing_refreshes[unique_id] < plan.missing_refreshes_before_retire:
+            continue
+
+        ent_reg = er.async_get(coordinator.hass)
+        for registry_entry in er.async_entries_for_config_entry(
+            ent_reg, entry.entry_id
+        ):
+            if registry_entry.unique_id == unique_id:
+                ent_reg.async_remove(registry_entry.entity_id)
+                break
+        tracked.pop(unique_id, None)
+        missing_refreshes.pop(unique_id, None)
+
+
+def async_reconcile_coordinator_entities(
+    coordinator: SemsCoordinator,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+    factory: Callable[[SemsCoordinator], DynamicEntityReconciliation],
+) -> None:
+    """Add, update, and retire dynamic coordinator entities."""
+    tracked: dict[str, Entity] = {}
+    missing_refreshes: dict[str, int] = {}
+
+    @callback
+    def reconcile_entities() -> None:
+        plan = factory(coordinator)
+        desired = {
+            entity.unique_id: entity
+            for entity in plan.entities
+            if entity.unique_id is not None
+        }
+        to_add = _update_dynamic_entities(tracked, missing_refreshes, desired)
+        if to_add:
+            async_add_entities(to_add)
+        _retire_missing_dynamic_entities(
+            coordinator,
+            entry,
+            tracked,
+            missing_refreshes,
+            desired,
+            plan,
+        )
+
+    reconcile_entities()
+    entry.async_on_unload(coordinator.async_add_listener(reconcile_entities))

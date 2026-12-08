@@ -1080,7 +1080,7 @@ class TestSemsApi:
         mock_response = {
             "code": 0,
             "data": {"uid": "test-uid", "token": "test-token", "timestamp": 1234567890},
-            "api": "https://eu.semsportal.com/api/",
+            "api": "https://eu.semsportal.com/sems/",
         }
         mock_http_request.return_value = mock_response
 
@@ -1090,7 +1090,7 @@ class TestSemsApi:
             "uid": "test-uid",
             "token": "test-token",
             "timestamp": 1234567890,
-            "api": "https://eu.semsportal.com/api/",
+            "api": "https://eu.semsportal.com/sems/",
         }
         assert result == expected_token
         mock_http_request.assert_called_once()
@@ -1181,8 +1181,8 @@ class TestSemsApi:
             is None
         )
 
-    def test_powerstation_route_normalizes_regional_hosts(self):
-        """Route control requests to the resolved regional SEMS host."""
+    def test_sems_api_base_shapes_are_validated(self):
+        """Keep supported Web and compatibility login API base shapes distinct."""
         assert (
             self.api._extract_gateway_region(
                 "https://eu-gateway.semsportal.com/web/sems"
@@ -1190,31 +1190,27 @@ class TestSemsApi:
             == "eu"
         )
         assert self.api._extract_gateway_region("https://eu.semsportal.com/api") == "eu"
+        assert (
+            self.api._extract_gateway_region("https://eu.semsportal.com/sems") == "eu"
+        )
         assert self.api._extract_gateway_region("https://gateway.invalid/api") is None
         assert (
-            self.api._normalize_powerstation_api_base(
-                "https://eu-gateway.semsportal.com/web/sems",
-                "/PowerStation/SaveRemoteControlInverter",
-            )
+            self.api._validated_api_base("https://eu.semsportal.com/api")
             == "https://eu.semsportal.com/api"
         )
-        assert (
-            self.api._normalize_powerstation_api_base(
-                "https://eu-gateway.semsportal.com/web/sems",
-                "/v3/PowerStation/SaveRemoteControlInverter",
-            )
-            == "https://eu.semsportal.com/api"
-        )
-        assert (
-            self.api._normalize_powerstation_api_base(
-                "https://eu-gateway.semsportal.com/web/sems", "/other/route"
-            )
-            == "https://eu-gateway.semsportal.com/web/sems"
-        )
+
+    def test_authenticated_request_context_rejects_untrusted_api_base(self):
+        """Do not construct requests from an unsupported login API host."""
+        self.api._token = {
+            "token": "test-token",
+            "api": "https://attacker.invalid/api",
+        }
         with pytest.raises(ValueError, match="unsupported API base"):
-            self.api._normalize_powerstation_api_base(
-                "https://gateway.invalid/web/sems",
-                "/PowerStation/SaveRemoteControlInverter",
+            self.api._get_authenticated_request_context(
+                "/test/endpoint",
+                False,
+                "test API call",
+                token_type="legacy",
             )
 
     def test_get_login_token_new_success_skips_legacy(self):
@@ -1478,7 +1474,7 @@ class TestSemsApi:
                 "version": "",
                 "language": "en",
             },
-            "api": "https://eu.semsportal.com/api/",
+            "api": "https://eu.semsportal.com/sems/",
         }
 
         requests_mock.post(OLD_LOGIN_URL, json=login_response)
@@ -1488,7 +1484,7 @@ class TestSemsApi:
         assert result is not None
         assert result["uid"] == "test-uid-123"
         assert result["token"] == "test-token-abc123"
-        assert result["api"] == "https://eu.semsportal.com/api/"
+        assert result["api"] == "https://eu.semsportal.com/sems/"
 
     def test_new_login_real_structure(self, requests_mock):
         """Test successful SEMS+ login token retrieval with real response structure."""
@@ -1932,31 +1928,6 @@ class TestSemsApi:
         assert result == {"result": "success"}
         mock_http_request.assert_called_once()
 
-    @patch.object(SemsApi, "_make_http_request")
-    def test_make_api_call_rewrites_gateway_base_for_powerstation_control_paths(
-        self, mock_http_request
-    ):
-        """Test gateway base is rewritten for legacy PowerStation control routes."""
-        self.api._token = {
-            "token": "test-token",
-            "api": "https://eu-gateway.semsportal.com/web/sems",
-            "region": "eu",
-        }
-        mock_http_request.return_value = {"code": 0, "data": {"result": "success"}}
-
-        result = self.api._make_api_call(
-            "/PowerStation/SaveRemoteControlInverter",
-            data='{"powerStationId":"station123"}',
-            operation_name="control API call",
-        )
-
-        assert result == {"result": "success"}
-        called_url = mock_http_request.call_args[0][0]
-        assert (
-            called_url
-            == "https://eu.semsportal.com/api/PowerStation/SaveRemoteControlInverter"
-        )
-
     @patch.object(SemsApi, "getLoginToken")
     @patch.object(SemsApi, "_make_http_request")
     def test_make_api_call_token_renewal(self, mock_http_request, mock_login):
@@ -2218,6 +2189,7 @@ class TestSemsApi:
         assert self.api.getWebInverterDevices("station") == [
             {
                 "name": "Inverter",
+                "sn": "INV2",
                 "deviceType": "INVERTER",
                 "status": 1,
             }
@@ -2619,6 +2591,7 @@ class TestSemsApi:
             "etotal": 21841.1,
         },
     )
+    @pytest.mark.parametrize("status", [-1, 0])
     @patch.object(SemsApi, "_get_web_energy_statistics", return_value=None)
     @patch.object(SemsApi, "getWebStationFlow", return_value={})
     @patch.object(SemsApi, "getWebInverterTelemetry", return_value={})
@@ -2630,15 +2603,16 @@ class TestSemsApi:
         mock_flow,
         mock_statistics,
         mock_telecounting,
+        status,
     ):
-        """Test a waiting inverter response with counters but no live telemetry."""
+        """Test waiting/offline discovery omits pac when live telemetry is missing."""
         mock_devices.return_value = [
             {
                 "sn": "SN1",
                 "name": "Zolder",
                 "subtype": "grid",
                 "deviceType": "INVERTER",
-                "status": 0,
+                "status": status,
             }
         ]
 
@@ -2649,10 +2623,9 @@ class TestSemsApi:
             "name": "Zolder",
             "subtype": "grid",
             "deviceType": "INVERTER",
-            "status": 0,
+            "status": status,
             "powerstation_id": "station",
             "model_type": "Zolder (grid)",
-            "pac": 0,
             "capacity": 3.0,
             "eday": 8.8,
             "eweek": 23.4,
@@ -2753,6 +2726,76 @@ class TestSemsApi:
         mock_now.return_value = datetime(2026, 1, 15, 12)
 
         assert getattr(self.api, method_name)("station", "SN1") == {}
+
+    @patch.object(SemsApi, "_make_api_call")
+    def test_get_web_inverter_devices_keeps_micro_inverters(self, mock_api_call):
+        """Micro inverters are discovered like regular inverters."""
+        with (API_EXAMPLES_DIR / "micro_inverter_all_status_issue_275.json").open(
+            encoding="utf-8"
+        ) as file:
+            mock_api_call.return_value = json.load(file)["data"]
+
+        assert self.api.getWebInverterDevices("station") == [
+            {
+                "name": "<micro_inverter_name_1>",
+                "deviceType": "MICRO_INVERTER",
+                "status": 5,
+                "isHems": False,
+                "sn": "<micro_inverter_sn_1>",
+            },
+            {
+                "name": "<micro_inverter_name_2>",
+                "deviceType": "MICRO_INVERTER",
+                "status": 5,
+                "isHems": False,
+                "sn": "<micro_inverter_sn_2>",
+            },
+        ]
+
+    @patch.object(SemsApi, "getWebInverterTelecounting", return_value={})
+    @patch.object(SemsApi, "_get_web_energy_statistics", return_value=None)
+    @patch.object(SemsApi, "getWebStationFlow", return_value={})
+    @patch.object(SemsApi, "getWebInverterTelemetry", return_value={"pac": 120})
+    def test_get_web_data_exposes_micro_inverters(
+        self,
+        mock_telemetry,
+        mock_flow,
+        mock_statistics,
+        mock_telecounting,
+    ):
+        """Micro inverters become inverter entries with their own device type."""
+        with (API_EXAMPLES_DIR / "micro_inverter_all_status_issue_275.json").open(
+            encoding="utf-8"
+        ) as file:
+            captured_devices = json.load(file)["data"]
+
+        with patch.object(SemsApi, "_make_api_call", return_value=captured_devices):
+            inverters = self.api.getWebData("station")["inverter"]
+
+        assert [i["invert_full"]["sn"] for i in inverters] == [
+            "<micro_inverter_sn_1>",
+            "<micro_inverter_sn_2>",
+        ]
+        assert all(
+            i["invert_full"]["deviceType"] == "MICRO_INVERTER" for i in inverters
+        )
+        assert all(i["invert_full"]["pac"] == 120 for i in inverters)
+        assert mock_telemetry.call_args_list == [
+            call(
+                "station",
+                "<micro_inverter_sn_1>",
+                False,
+                2,
+                device_type="MICRO_INVERTER",
+            ),
+            call(
+                "station",
+                "<micro_inverter_sn_2>",
+                False,
+                2,
+                device_type="MICRO_INVERTER",
+            ),
+        ]
 
     @patch.object(SemsApi, "_make_api_call", return_value=[])
     def test_get_web_data_uses_discovered_device_type(self, mock_api_call):
@@ -3648,6 +3691,25 @@ class TestSemsApi:
         mock_api_call.assert_called_once()
 
     @patch.object(SemsApi, "_make_api_call")
+    def test_get_battery_immediate_charging_states_uses_given_function_ids(
+        self, mock_api_call
+    ):
+        """The state read uses the function IDs of the inverter's own menu."""
+        mock_api_call.return_value = {"data": {}}
+        addr_func_map = {"47545": "111", "47546": "222", "47603": "333"}
+
+        self.api.getBatteryImmediateChargingStates(
+            "test_sn", addr_func_map=addr_func_map
+        )
+
+        body = json.loads(mock_api_call.call_args.kwargs["data"])
+        assert body == {
+            "sn": "test_sn",
+            "addresses": ["47545", "47545", "47546", "47603"],
+            "addrFuncMap": addr_func_map,
+        }
+
+    @patch.object(SemsApi, "_make_api_call")
     def test_get_battery_immediate_charging_states(self, mock_api_call):
         """Test getBatteryImmediateChargingStates method."""
         expected_data = {"47545": 0, "47546": 100, "47603": 100}
@@ -3671,157 +3733,13 @@ class TestSemsApi:
             retry_on_api_error=False,
         )
 
-    @patch.object(SemsApi, "_make_api_call")
-    def test_get_battery_immediate_charging_states_uses_given_function_ids(
-        self, mock_api_call
-    ):
-        """The state read uses the function IDs of the inverter's own menu."""
-        mock_api_call.return_value = {"data": {}}
-        addr_func_map = {"47545": "111", "47546": "222", "47603": "333"}
-
-        self.api.getBatteryImmediateChargingStates(
-            "test_sn", addr_func_map=addr_func_map
-        )
-
-        body = json.loads(mock_api_call.call_args.kwargs["data"])
-        assert body == {
-            "sn": "test_sn",
-            "addresses": ["47545", "47545", "47546", "47603"],
-            "addrFuncMap": addr_func_map,
-        }
-
-    @patch.object(SemsApi, "getLoginToken")
-    @patch.object(SemsApi, "_make_http_request")
-    def test_make_control_api_call_success(self, mock_http_request, mock_login):
-        """Test successful control API call."""
-        # Set up token
-        self.api._token = {
-            "token": "test-token",
-            "api": "https://eu-gateway.semsportal.com/web/sems",
-        }
-
-        # Control API doesn't validate response code, just HTTP status
-        mock_http_request.return_value = {"status": "success"}
-
-        result = self.api._make_control_api_call(
-            {"command": "start"}, operation_name="test control call"
-        )
-
-        assert result is True
-        mock_http_request.assert_called_once()
-
-    @patch.object(SemsApi, "getLoginToken")
-    @patch.object(SemsApi, "_make_http_request")
-    def test_make_control_api_call_http_error(self, mock_http_request, mock_login):
-        """Test control API call with HTTP error."""
-        # Set up token
-        self.api._token = {
-            "token": "test-token",
-            "api": "https://eu-gateway.semsportal.com/web/sems",
-        }
-
-        # Mock HTTP error
-        mock_response = Mock()
-        mock_response.status_code = 401
-        http_error = requests.HTTPError("Unauthorized")
-        http_error.response = mock_response
-        mock_http_request.side_effect = http_error
-
-        mock_login.return_value = {
-            "token": "new-token",
-            "api": "https://eu-gateway.semsportal.com/web/sems",
-        }
-
-        # Should retry once and then raise OutOfRetries
-        with pytest.raises(OutOfRetries):
-            self.api._make_control_api_call(
-                {"command": "start"},
-                operation_name="test control call",
-                maxTokenRetries=1,
-            )
-
-    def test_make_control_api_call_retries_http_and_expired_token_errors(self):
-        """Retry control commands once when the session is rejected."""
-        response = Mock(status_code=401)
-        http_error = requests.HTTPError("unauthorized")
-        http_error.response = response
-        for error in (http_error, SemsAuthExpiredError("expired token")):
-            with (
-                patch.object(
-                    self.api,
-                    "_get_authenticated_request_context",
-                    return_value=("https://api.example.invalid", {}, 0),
-                ) as context,
-                patch.object(
-                    self.api,
-                    "_make_http_request",
-                    side_effect=[error, {"code": 0}],
-                ) as request,
-            ):
-                assert self.api._make_control_api_call(
-                    {"command": "start"}, maxTokenRetries=2
-                )
-
-            assert context.call_count == 2
-            assert request.call_count == 2
-
-    @pytest.mark.parametrize(
-        "error",
-        [
-            SemsRateLimitedError(retry_after=60),
-            requests.ConnectionError("offline"),
-        ],
-        ids=["rate-limit", "connection-error"],
-    )
-    def test_make_control_api_call_returns_false_for_transient_failures(self, error):
-        """Keep failed optional controls from raising into the entity layer."""
-        with (
-            patch.object(
-                self.api,
-                "_get_authenticated_request_context",
-                return_value=("https://api.example.invalid", {}, 0),
-            ),
-            patch.object(self.api, "_make_http_request", side_effect=error),
+    def test_change_status_requires_station_and_device_context(self):
+        """Do not issue an inverter command without the station context."""
+        with pytest.raises(
+            HomeAssistantError,
+            match="station and device context are unavailable",
         ):
-            assert not self.api._make_control_api_call({"command": "start"})
-
-    def test_make_control_api_call_redacts_http_error_without_retry(self, caplog):
-        """Keep terminal control failures useful with serial redaction."""
-        error = requests.HTTPError(f"serial {MOCK_INVERTER_SN} rejected")
-        error.response = Mock(status_code=200)
-        with (
-            patch.object(
-                self.api,
-                "_get_authenticated_request_context",
-                return_value=("https://api.example.invalid", {}, 0),
-            ),
-            patch.object(self.api, "_make_http_request", side_effect=error),
-        ):
-            assert not self.api._make_control_api_call({"command": "start"})
-
-        assert "Unable to execute Control API call:" in caplog.text
-        assert "serial" in caplog.text
-        assert "rejected" in caplog.text
-        assert MOCK_INVERTER_SN not in caplog.text
-
-    @patch.object(SemsApi, "_make_control_api_call")
-    def test_change_status(self, mock_control_call):
-        """Test change_status method."""
-        mock_control_call.return_value = True
-
-        self.api.change_status("inverter123", 1)
-
-        expected_data = {
-            "InverterSN": "inverter123",
-            "InverterStatusSettingMark": "1",
-            "InverterStatus": "1",
-        }
-        mock_control_call.assert_called_once_with(
-            expected_data,
-            renewToken=False,
-            maxTokenRetries=2,
-            operation_name="legacy inverter power control API call",
-        )
+            self.api.change_status("inverter123", 1)
 
     @pytest.mark.parametrize(
         ("status", "action", "address", "function_id"),
@@ -4027,95 +3945,67 @@ class TestSemsApi:
         ):
             assert self.api.getInverterControlFunctions("inverter123") == {}
 
-    @patch.object(SemsApi, "_make_control_api_call")
-    @patch.object(SemsApi, "setDeviceFunctionParameters")
-    @patch.object(SemsApi, "getInverterControlFunctions")
-    def test_change_status_falls_back_to_legacy_control(
-        self, mock_functions, mock_web_control, mock_control_call
-    ):
-        """Test inverter status falls back when Web control fails."""
-        mock_functions.return_value = {
+    @patch.object(SemsApi, "setDeviceFunctionParameters", side_effect=OutOfRetries)
+    @patch.object(
+        SemsApi,
+        "getInverterControlFunctions",
+        return_value={
             "functions": [
                 {
                     "translateKey": "shutdown",
                     "address": "40331",
-                    "id": "1991318013509906435",
+                    "id": "function123",
                     "controlAttr": '[{"transKey":"shutdown","value":"0"}]',
                 }
             ]
-        }
-        mock_web_control.return_value = False
-        mock_control_call.return_value = True
-
-        self.api.change_status(
-            "inverter123",
-            2,
-            plant_id="station123",
-            device_name="Inverter",
-        )
-
-        mock_control_call.assert_called_once()
-
-    @patch.object(SemsApi, "_make_control_api_call")
-    @patch.object(SemsApi, "setDeviceFunctionParameters")
-    @patch.object(SemsApi, "getInverterControlFunctions")
-    def test_change_status_falls_back_after_web_retries(
-        self, mock_functions, mock_web_control, mock_control_call
+        },
+    )
+    def test_try_web_change_status_handles_out_of_retries(
+        self, mock_functions, mock_set_parameters
     ):
-        """Test inverter status falls back after Web retries are exhausted."""
-        mock_functions.return_value = {
-            "functions": [
-                {
-                    "translateKey": "shutdown",
-                    "address": "40331",
-                    "id": "1991318013509906435",
-                    "controlAttr": '[{"transKey":"shutdown","value":"0"}]',
-                }
-            ]
-        }
-        mock_web_control.side_effect = OutOfRetries
-        mock_control_call.return_value = True
-
-        self.api.change_status(
+        succeeded, discovered = self.api._try_web_change_status(
             "inverter123",
+            "station123",
+            "Inverter",
+            "shutdown",
+            False,
             2,
-            plant_id="station123",
-            device_name="Inverter",
         )
 
-        mock_control_call.assert_called_once()
-
-    @patch.object(SemsApi, "_make_control_api_call", return_value=True)
-    @patch.object(SemsApi, "getInverterControlFunctions", side_effect=OutOfRetries)
-    def test_change_status_falls_back_when_discovery_retries_exhausted(
-        self, mock_functions, mock_control_call
-    ):
-        self.api.change_status(
-            "inverter123",
-            2,
-            plant_id="station123",
-            device_name="Inverter",
-        )
-
+        assert succeeded is False
+        assert discovered is True
         mock_functions.assert_called_once()
-        mock_control_call.assert_called_once()
+        mock_set_parameters.assert_called_once()
 
-    @patch.object(SemsApi, "_make_control_api_call", return_value=True)
-    @patch.object(SemsApi, "getInverterControlFunctions")
-    def test_change_status_uses_legacy_for_unsupported_web_status(
-        self, mock_functions, mock_control_call
+    @patch.object(SemsApi, "getInverterControlFunctions", side_effect=OutOfRetries)
+    def test_change_status_raises_when_web_discovery_retries_are_exhausted(
+        self, mock_functions
     ):
-        self.api.change_status(
-            "inverter123",
-            3,
-            plant_id="station123",
-            device_name="Inverter",
-        )
+        with pytest.raises(
+            HomeAssistantError,
+            match=r"SEMS\+ Web control was rejected",
+        ):
+            self.api.change_status(
+                "inverter123",
+                2,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        assert mock_functions.call_count == 1
+
+    @patch.object(SemsApi, "getInverterControlFunctions")
+    def test_change_status_rejects_unsupported_web_status(self, mock_functions):
+        with pytest.raises(HomeAssistantError, match="unsupported inverter status"):
+            self.api.change_status(
+                "inverter123",
+                3,
+                plant_id="station123",
+                device_name="Inverter",
+            )
 
         mock_functions.assert_not_called()
-        mock_control_call.assert_called_once()
 
-    @patch.object(SemsApi, "_make_control_api_call", return_value=True)
     @patch.object(SemsApi, "setDeviceFunctionParameters", return_value=True)
     @patch.object(
         SemsApi,
@@ -4132,9 +4022,9 @@ class TestSemsApi:
         },
     )
     def test_change_status_restart_falls_back_to_discovered_start_up(
-        self, mock_functions, mock_set_parameters, mock_control_call
+        self, mock_functions, mock_set_parameters
     ):
-        """Restart without a discovered restart action uses Start up, not legacy 1."""
+        """Restart without a discovered restart action uses Start up."""
         self.api.change_status(
             "inverter123",
             1,
@@ -4145,9 +4035,7 @@ class TestSemsApi:
         assert mock_functions.call_count == 2
         mock_set_parameters.assert_called_once()
         assert mock_set_parameters.call_args.args[3] == {"40330": 0}
-        mock_control_call.assert_not_called()
 
-    @patch.object(SemsApi, "_make_control_api_call", return_value=True)
     @patch.object(SemsApi, "setDeviceFunctionParameters", return_value=False)
     @patch.object(
         SemsApi,
@@ -4164,29 +4052,21 @@ class TestSemsApi:
         },
     )
     def test_change_status_failed_discovered_restart_does_not_try_start_up(
-        self, mock_functions, mock_set_parameters, mock_control_call
+        self, mock_functions, mock_set_parameters
     ):
-        self.api.change_status(
-            "inverter123",
-            1,
-            plant_id="station123",
-            device_name="Inverter",
-        )
+        with pytest.raises(
+            HomeAssistantError, match=r"SEMS\+ Web control was rejected"
+        ):
+            self.api.change_status(
+                "inverter123",
+                1,
+                plant_id="station123",
+                device_name="Inverter",
+            )
 
-        mock_functions.assert_called_once()
+        assert mock_functions.call_count == 1
         mock_set_parameters.assert_called_once()
-        mock_control_call.assert_called_once_with(
-            {
-                "InverterSN": "inverter123",
-                "InverterStatusSettingMark": "1",
-                "InverterStatus": "1",
-            },
-            renewToken=False,
-            maxTokenRetries=2,
-            operation_name="legacy inverter power control API call",
-        )
 
-    @patch.object(SemsApi, "_make_control_api_call", return_value=True)
     @patch.object(SemsApi, "setDeviceFunctionParameters")
     @patch.object(
         SemsApi,
@@ -4202,20 +4082,21 @@ class TestSemsApi:
             ]
         },
     )
-    def test_change_status_falls_back_for_malformed_control_attributes(
-        self, mock_functions, mock_web_control, mock_control_call
+    def test_change_status_rejects_malformed_control_attributes(
+        self, mock_functions, mock_web_control
     ):
-        self.api.change_status(
-            "inverter123",
-            2,
-            plant_id="station123",
-            device_name="Inverter",
-        )
+        with pytest.raises(
+            HomeAssistantError, match=r"SEMS\+ Web control was rejected"
+        ):
+            self.api.change_status(
+                "inverter123",
+                2,
+                plant_id="station123",
+                device_name="Inverter",
+            )
 
         mock_web_control.assert_not_called()
-        mock_control_call.assert_called_once()
 
-    @patch.object(SemsApi, "_make_control_api_call")
     @patch.object(SemsApi, "setDeviceFunctionParameters", return_value=True)
     @patch.object(
         SemsApi,
@@ -4232,7 +4113,7 @@ class TestSemsApi:
         },
     )
     def test_change_status_accepts_list_control_attributes(
-        self, mock_functions, mock_web_control, mock_control_call
+        self, mock_functions, mock_web_control
     ):
         self.api.change_status(
             "inverter123",
@@ -4252,63 +4133,42 @@ class TestSemsApi:
             maxTokenRetries=2,
             virtual_sn="inverter123",
         )
-        mock_control_call.assert_not_called()
 
-    @patch.object(SemsApi, "_make_control_api_call")
     @patch.object(SemsApi, "setDeviceFunctionParameters")
     @patch.object(SemsApi, "getInverterControlFunctions", return_value={})
-    def test_change_status_falls_back_when_web_command_is_unavailable(
-        self, mock_functions, mock_web_control, mock_control_call
+    def test_change_status_raises_when_web_command_is_unavailable(
+        self, mock_functions, mock_web_control
     ):
-        """Test legacy control is used when discovery has no matching command."""
-        mock_control_call.return_value = True
-
-        self.api.change_status(
-            "inverter123",
-            2,
-            plant_id="station123",
-            device_name="Inverter",
-        )
+        """Fail clearly when discovery has no matching Web command."""
+        with pytest.raises(
+            HomeAssistantError, match=r"SEMS\+ Web control was rejected"
+        ):
+            self.api.change_status(
+                "inverter123",
+                2,
+                plant_id="station123",
+                device_name="Inverter",
+            )
 
         mock_functions.assert_called_once_with(
             "inverter123", renewToken=False, maxTokenRetries=2
         )
         mock_web_control.assert_not_called()
-        mock_control_call.assert_called_once()
 
-    def test_change_status_success_real_structure(self, requests_mock):
-        """Test successful inverter status change."""
-        self.api._preferred_login_mode = "legacy"
-        login_response = {
-            "code": 0,
-            "data": {"uid": "test-uid", "token": "test-token"},
-            "api": "https://eu.semsportal.com/api/",
-        }
-        requests_mock.post(OLD_LOGIN_URL, json=login_response)
-
-        endpoint = (
-            "https://eu.semsportal.com/api/PowerStation/SaveRemoteControlInverter"
-        )
-        requests_mock.post(endpoint, json={"status": "success"}, status_code=200)
-
-        self.api.change_status(MOCK_INVERTER_SN, 1)
-
-    @patch.object(SemsApi, "_make_control_api_call")
-    def test_change_status_failure(self, mock_control_call, caplog):
+    @patch.object(SemsApi, "getInverterControlFunctions", return_value={})
+    def test_change_status_failure(self, mock_functions, caplog):
         """Test change_status method with failure."""
-        mock_control_call.return_value = False
         serial = "private-inverter-123"
         station = "private-station-456"
         device = "private-device-name"
 
-        with patch.object(self.api, "getInverterControlFunctions", return_value={}):
-            with pytest.raises(
-                HomeAssistantError,
-                match="Verify that the GoodWe account has remote-control permission",
-            ) as err:
-                self.api.change_status(serial, 1, station, device)
+        with pytest.raises(
+            HomeAssistantError,
+            match="Verify that the GoodWe account has remote-control permission",
+        ) as err:
+            self.api.change_status(serial, 1, station, device)
 
-        mock_control_call.assert_called_once()
+        assert mock_functions.call_count == 2
         assert serial not in str(err.value)
         assert station not in str(err.value)
         assert device not in str(err.value)

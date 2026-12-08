@@ -11,9 +11,16 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from . import SemsConfigEntry, SemsCoordinator
 from .const import CONF_STATION_ID, parse_float, redact_sensitive_text
 from .device import device_info_for_inverter
-from .ev_charger import async_add_coordinator_entities, ev_charger_numbers
+from .ev_charger import (
+    async_add_coordinator_entities,
+    async_reconcile_coordinator_entities,
+    ev_charger_numbers_reconciliation,
+)
+from .models import BatteryFunction, InverterRecord
 
 type SetBatteryValueMethod = Callable[[str, str, str, int, str, str], None]
+
+PARALLEL_UPDATES = 1
 
 
 class SemsBatteryNumber(CoordinatorEntity[SemsCoordinator], NumberEntity):
@@ -28,14 +35,16 @@ class SemsBatteryNumber(CoordinatorEntity[SemsCoordinator], NumberEntity):
         serial_number: str,
         battery_id: str,
         battery_name: str,
-        function: dict[str, str],
+        function: BatteryFunction,
         function_name: str,
         name: str,
         value_key: str,
         method: SetBatteryValueMethod,
     ) -> None:
         super().__init__(coordinator)
-        inverter_data = coordinator.data.inverters.get(serial_number, {})
+        inverter_data = coordinator.data.inverter(serial_number)
+        if inverter_data is None:
+            inverter_data = InverterRecord(serial_number)
         self._attr_device_info = device_info_for_inverter(serial_number, inverter_data)
         self._attr_unique_id = f"{serial_number}-{battery_id}-{function_name}"
         self._attr_name = f"Battery {battery_name} {name}"
@@ -59,10 +68,15 @@ class SemsBatteryNumber(CoordinatorEntity[SemsCoordinator], NumberEntity):
 
     @property
     def native_value(self) -> float | None:
-        state = (self.coordinator.data.immediate_charging or {}).get(self.serial_number)
+        state = self.coordinator.data.immediate_charging_state(self.serial_number)
         if state is None:
             return None
-        return parse_float(state.get(self.value_key))
+        value = (
+            state.end_charge_soc
+            if self.value_key == "end_charge_soc"
+            else state.charging_power
+        )
+        return parse_float(value)
 
     async def async_set_native_value(self, value: float) -> None:
         await self._async_set_value(self.method, value)
@@ -81,8 +95,8 @@ class SemsBatteryNumber(CoordinatorEntity[SemsCoordinator], NumberEntity):
             self.serial_number,
             self.battery_id,
             int(value),
-            self.function["address"],
-            self.function["id"],
+            self.function.address,
+            self.function.id,
         )
         await self.coordinator.async_request_refresh()
 
@@ -95,7 +109,7 @@ def _number_entities(
 
     for sn, bats in (coordinator.data.batteries or {}).items():
         for bat_id, bat_data in bats.items():
-            functions = bat_data["functions"]
+            functions = bat_data.functions
             for function_name, name, value_key, method in (
                 (
                     "end_charge_soc",
@@ -117,7 +131,7 @@ def _number_entities(
                             config_entry.data[CONF_STATION_ID],
                             sn,
                             bat_id,
-                            bat_data["name"],
+                            bat_data.name,
                             function,
                             function_name,
                             name,
@@ -141,6 +155,11 @@ async def async_setup_entry(
         async_add_entities,
         lambda coordinator: [
             *_number_entities(coordinator, config_entry),
-            *ev_charger_numbers(coordinator),
         ],
+    )
+    async_reconcile_coordinator_entities(
+        config_entry.runtime_data.coordinator,
+        config_entry,
+        async_add_entities,
+        ev_charger_numbers_reconciliation,
     )

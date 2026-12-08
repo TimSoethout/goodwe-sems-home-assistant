@@ -236,7 +236,7 @@ async def test_inverter_switch_turn_on_command_depends_on_status(
         for entity in platform.entities.values()
         if entity.unique_id == f"{INVERTER_SERIAL}-switch"
     )
-    coordinator.data.inverters[INVERTER_SERIAL]["status"] = status
+    coordinator.data.inverter(INVERTER_SERIAL).payload["status"] = status
 
     with (
         patch.object(coordinator, "async_control", new_callable=AsyncMock) as control,
@@ -467,12 +467,9 @@ async def test_inverter_switch_turn_on_depends_on_status(
         for entity in platform.entities.values()
         if entity.unique_id == f"{INVERTER_SERIAL}-switch"
     )
-    inverter_data = dict(coordinator.data.inverters[INVERTER_SERIAL])
-    inverter_data["status"] = status
-    coordinator.data = replace(
-        coordinator.data,
-        inverters={**coordinator.data.inverters, INVERTER_SERIAL: inverter_data},
-    )
+    inverter = coordinator.data.inverter(INVERTER_SERIAL)
+    assert inverter is not None
+    inverter.payload["status"] = status
 
     with (
         patch.object(coordinator, "async_control", new_callable=AsyncMock) as control,
