@@ -211,7 +211,7 @@ async def test_control_entities_execute_and_reject_missing_coordinator_data(
     coordinator.async_set_updated_data(
         replace(
             coordinator.data,
-            data=replace(coordinator.data.data, inverters={}),
+            inverters={},
         )
     )
     await hass.async_block_till_done()

@@ -32,10 +32,10 @@ current user-facing setup and control behavior is documented in
 2. **`SemsApi`** performs synchronous `requests` calls. Home Assistant calls
    it through the executor so network I/O does not block the event loop.
 3. **`SemsDataUpdateCoordinator`** refreshes one station on its configured
-   scan interval. It converts the API response to `StationSnapshot`, indexing
-   the nested `SemsData` by serial number and retaining optional battery,
-   immediate-charging, HomeKit/power-flow, EV-charger, currency, source
-   availability data, and the legacy-compatible station envelope.
+   scan interval. It consumes typed `SemsData` directly, indexing inverters,
+   optional batteries, immediate-charging, HomeKit/power-flow, EV-chargers,
+   currency, and source availability. Legacy dictionary envelopes are only
+   compatibility views for existing call sites and fixture adapters.
    Refresh orchestration lives in
    `custom_components/sems/coordinator.py`; station payload validation and
    shape adaptation live in `normalization.py`; typed runtime records live in
@@ -55,9 +55,9 @@ current user-facing setup and control behavior is documented in
   helper modules.
 - Raw, parsed-device, parsed-station, and runtime `SemsData` records establish
   typed boundaries before legacy envelope assembly.
-- `StationSnapshot` is the live station refresh result while retaining the
-  nested `SemsData` runtime shape and legacy-compatible station envelope for
-  existing entities and compatibility call sites.
+- `StationSnapshot` remains a compatibility adapter that pairs typed
+  `SemsData` with a legacy-compatible station envelope; live refreshes
+  consume `SemsData` without reconstructing it through that envelope.
 - Production API constructors prefer the Home Assistant-injected aiohttp
   session; direct/test construction retains the `requests.Session` fallback.
 

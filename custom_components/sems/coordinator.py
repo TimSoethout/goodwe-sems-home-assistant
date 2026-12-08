@@ -58,7 +58,7 @@ _HOMEKIT_UNIQUE_ID_SUFFIXES = (
 )
 
 
-class SemsDataUpdateCoordinator(DataUpdateCoordinator[StationSnapshot]):
+class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
     """Manage fetching and shaping data from the API."""
 
     def __init__(
@@ -156,7 +156,7 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[StationSnapshot]):
         )
 
     async def _async_get_battery_cabinets(
-        self, data: SemsData | StationSnapshot
+        self, data: SemsData
     ) -> tuple[tuple[BatteryCabinet, ...], bool]:
         """Fetch and normalize cabinet records not prefetched by the API."""
         if data.battery_cabinets or not data.battery_storage_supported:
@@ -296,12 +296,12 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[StationSnapshot]):
 
         return immediate_charging
 
-    async def _async_update_data(self) -> StationSnapshot:
+    async def _async_update_data(self) -> SemsData:
         """Serialize station refreshes that share one account client."""
         async with self._poll_lock:
             return await self._async_update_data_unlocked()
 
-    async def _async_update_data_unlocked(self) -> StationSnapshot:
+    async def _async_update_data_unlocked(self) -> SemsData:  # noqa: C901, PLR0912
         """Fetch data from API endpoint.
 
         This is the place to pre-process the data to lookup tables
@@ -315,14 +315,39 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[StationSnapshot]):
                     include_last_month=self._last_month_energy_requested(),
                 )
             )
-            snapshot = normalize_station_snapshot(
-                data_result,
-                self.station_id,
-                self._registered_homekit_sn,
-            )
-            data = snapshot.data
+            if isinstance(data_result, SemsData):
+                data = data_result
+            elif isinstance(data_result, StationSnapshot):
+                data = data_result.data
+            elif isinstance(data_result, dict):
+                # Test/third-party compatibility for callers that still patch
+                # or return the legacy envelope. Live API refreshes return SemsData.
+                data = normalize_station_snapshot(
+                    data_result,
+                    self.station_id,
+                    self._registered_homekit_sn,
+                ).data
+            else:
+                raise UpdateFailed(
+                    "Error communicating with API: invalid station data."
+                )
+            if isinstance(data_result, SemsData) and data.homekit is not None:
+                registered_sn = self._registered_homekit_sn(data.homekit.serial_number)
+                if registered_sn and registered_sn != data.homekit.serial_number:
+                    homekit_payload = dict(data.homekit.payload)
+                    homekit_payload["sn"] = registered_sn
+                    data = replace(
+                        data,
+                        homekit=replace(
+                            data.homekit,
+                            serial_number=registered_sn,
+                            payload=homekit_payload,
+                        ),
+                    )
+            if not data.inverters and data.homekit is None:
+                raise UpdateFailed("No data available from API")
             battery_cabinets, discovery_failed = await self._async_get_battery_cabinets(
-                snapshot
+                data
             )
             data = replace(data, battery_cabinets=battery_cabinets)
 
@@ -344,7 +369,6 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[StationSnapshot]):
                 batteries=batteries,
                 immediate_charging=immediate_charging,
             )
-            snapshot = replace(snapshot, data=data)
 
         except SemsAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
@@ -361,9 +385,9 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[StationSnapshot]):
             _LOGGER.debug("semsApi.getData result: %s", redact_for_log(data_result))
             _LOGGER.debug(
                 "Resulting data: %s",
-                redact_for_log(snapshot),
+                redact_for_log(data),
             )
-            return snapshot
+            return data
 
 
 # Type alias to keep existing Home Assistant entity annotations working.

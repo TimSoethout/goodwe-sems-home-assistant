@@ -29,8 +29,8 @@ from custom_components.sems.const import (
 from custom_components.sems.coordinator import SemsDataUpdateCoordinator
 from custom_components.sems.models import (
     BatteryCabinet,
+    InverterRecord,
     SemsData,
-    StationSnapshot,
 )
 from custom_components.sems.normalization import (
     normalize_battery_cabinets,
@@ -259,6 +259,34 @@ def test_parse_battery_menu() -> None:
     )
     assert parsed["immediate_charge"].address == "47545"
     assert parsed["immediate_charge"].id == "1"
+
+
+async def test_coordinator_consumes_typed_station_data_directly(
+    hass: HomeAssistant,
+) -> None:
+    """The live refresh path does not reconstruct typed data from a legacy envelope."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+    coordinator = SemsDataUpdateCoordinator(
+        hass, SemsApi(hass, MOCK_USERNAME, MOCK_PASSWORD), entry
+    )
+    typed_data = SemsData(
+        inverters={
+            "INV1": InverterRecord(
+                serial_number="INV1",
+                payload={"sn": "INV1", "status": 1},
+            )
+        },
+        currency="EUR",
+    )
+
+    with patch.object(SemsApi, "getData", return_value=typed_data):
+        result = await coordinator._async_update_data()
+
+    assert isinstance(result, SemsData)
+    assert result is not typed_data
+    assert result.inverter("INV1").value("status") == 1
+    assert result.currency == "EUR"
 
 
 async def test_malformed_optional_battery_functions_preserve_previous_data(
@@ -500,9 +528,8 @@ async def test_coordinator_normalizes_optional_powerflow_data(
         result = await coordinator._async_update_data()
 
     mock_cabinets.assert_not_called()
-    assert isinstance(result, StationSnapshot)
-    assert result.sems_data is result.data
-    assert result.as_legacy_payload() == original_payload
+    assert isinstance(result, SemsData)
+    assert data == original_payload
     assert result.inverters == {}
     assert result.homekit is not None
     assert result.homekit.value("all_time_generation") is None
