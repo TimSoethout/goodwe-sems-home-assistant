@@ -12,6 +12,8 @@ from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL, CONF_USERNAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 
 from .const import (
     CONF_STATION_ID,
@@ -24,6 +26,7 @@ from .const import (
     redact_value,
     scan_interval_seconds,
 )
+from .runtime import _async_release_api
 from .sems_api import SemsApi, SemsRateLimitedError
 
 _LOGGER = logging.getLogger(__name__)
@@ -302,7 +305,17 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     if duplicate:
                         errors["base"] = "station_already_configured"
                     else:
-                        for entry in _account_entries(self.hass, current_username):
+                        old_entries = _account_entries(self.hass, current_username)
+                        for entry in old_entries:
+                            await _async_release_api(self.hass, entry)
+
+                        if station_id != current_station_id:
+                            ent_reg = er.async_get(self.hass)
+                            ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
+                            dev_reg = dr.async_get(self.hass)
+                            dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
+
+                        for entry in old_entries:
                             if entry.entry_id == reconfigure_entry.entry_id:
                                 continue
                             self.hass.config_entries.async_update_entry(

@@ -8,10 +8,17 @@ from unittest.mock import Mock, patch
 
 import pytest
 import requests
-from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL, CONF_USERNAME
+from homeassistant.const import (
+    CONF_PASSWORD,
+    CONF_SCAN_INTERVAL,
+    CONF_USERNAME,
+    Platform,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.sems import async_migrate_entry
@@ -638,6 +645,63 @@ async def test_reconfigure_updates_account_and_station(
     assert second_entry.data[CONF_USERNAME] == "new@example.com"
     assert second_entry.data[CONF_PASSWORD] == "new_password"
     mock_close.assert_called_once()
+
+
+async def test_reconfigure_station_change_clears_old_registry(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    mock_setup_entry,
+) -> None:
+    """Changing stations removes the old entry's entities and devices."""
+    del enable_custom_integrations
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_1,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    ent_reg = er.async_get(hass)
+    entity_entry = ent_reg.async_get_or_create(
+        Platform.SENSOR,
+        DOMAIN,
+        "old-station-sensor",
+        config_entry=entry,
+    )
+    dev_reg = dr.async_get(hass)
+    dev_reg.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "old-station-device")},
+    )
+
+    result = await entry.start_reconfigure_flow(hass)
+    with (
+        patch(
+            "custom_components.sems.sems_api.SemsApi.test_authentication",
+            return_value=True,
+        ),
+        patch(
+            "custom_components.sems.sems_api.SemsApi.getPowerStationIds",
+            return_value=[MOCK_STATION_ID_2],
+        ),
+        patch("custom_components.sems.sems_api.SemsApi.close"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: MOCK_USERNAME,
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_2,
+            },
+        )
+
+    assert result["type"] == FlowResultType.ABORT
+    assert ent_reg.async_get(entity_entry.entity_id) is None
+    assert dr.async_entries_for_config_entry(dev_reg, entry.entry_id) == []
 
 
 async def test_reconfigure_rejects_station_not_in_account(

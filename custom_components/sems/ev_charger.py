@@ -752,7 +752,11 @@ def async_add_coordinator_entities(
     async_add_entities: AddEntitiesCallback,
     factory: Callable[[SemsCoordinator], Sequence[Entity]],
 ) -> None:
-    """Add coordinator-backed entities now and whenever discovery expands."""
+    """Add coordinator-backed entities now and whenever discovery expands.
+
+    Factories only build entities for values SEMS+ reported, so an endpoint
+    that comes back after a failure gets its entities on a later refresh.
+    """
     added: set[str | None] = set()
 
     @callback
