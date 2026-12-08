@@ -273,11 +273,7 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                         partial(
                             self.sems_api.getBatteryImmediateChargingStates,
                             inverter_sn,
-                            **(
-                                {"addr_func_map": addr_func_map}
-                                if addr_func_map
-                                else {}
-                            ),
+                            addr_func_map=addr_func_map,
                         )
                     )
                 except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
