@@ -186,6 +186,12 @@ class EvChargerRecord:
         factors = payload.get("factors")
         unavailable = payload.get("unavailable_sources")
         payload_dict = dict(payload)
+        if isinstance(unavailable, (set, frozenset, list, tuple)):
+            unavailable_sources = {
+                source for source in unavailable if isinstance(source, str)
+            }
+        else:
+            unavailable_sources = set()
         return cls(
             serial_number=serial_number,
             name=name if isinstance(name, str) else serial_number,
@@ -194,9 +200,7 @@ class EvChargerRecord:
             detail=detail if isinstance(detail, dict) else {},
             charge_log=charge_log if isinstance(charge_log, dict) else {},
             factors=factors if isinstance(factors, dict) else {},
-            unavailable_sources=(
-                unavailable if isinstance(unavailable, set) else set()
-            ),
+            unavailable_sources=unavailable_sources,
             charging_power=payload.get("charging_power"),
             payload=payload_dict,
         )

@@ -241,14 +241,19 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[StationSnapshot]):
                     type(err).__name__,
                 )
                 return self.data.batteries if self.data is not None else None
+            if not isinstance(functions, dict):
+                continue
             battery_general_functions.setdefault(cabinet.serial_number, {})[
                 cabinet.cabinet_id
             ] = functions
 
-        return parse_battery_functions(
+        batteries = parse_battery_functions(
             battery_general_functions,
             battery_cabinets,
         )
+        if batteries is None and self.data is not None:
+            return self.data.batteries
+        return batteries
 
     async def _async_get_immediate_charging(
         self, batteries: dict[str, dict[str, BatteryRecord]] | None

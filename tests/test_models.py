@@ -266,6 +266,54 @@ def test_station_snapshot_accepts_captured_homekit_payload() -> None:
     assert snapshot.to_legacy_payload() == original_payload
 
 
+def test_station_snapshot_preserves_partial_availability_and_source_payload() -> None:
+    payload = {
+        "inverter": [
+            {
+                "invert_full": {
+                    "sn": "INV1",
+                    "name": "Inverter",
+                    "etotal": 42,
+                }
+            }
+        ],
+        "kpi": {"currency": "EUR", "total_power": 42},
+        "hasPowerflow": True,
+        "powerflow": {"sn": "METER1", "load": 1351},
+        "ev_chargers": {
+            "EV1": {
+                "sn": "EV1",
+                "name": "Wallbox",
+                "unavailable_sources": ["telemetry", "detail"],
+            }
+        },
+        "unavailable_data_sources": {
+            "inverters": {"INV1": frozenset({"telemetry", "cabinets"})},
+            "homekit": frozenset({"statistics"}),
+        },
+    }
+    original_payload = deepcopy(payload)
+
+    snapshot = normalize_station_snapshot(
+        payload,
+        "12345678-1234-5678-9abc-123456789abc",
+        lambda current_sn: current_sn,
+    )
+
+    assert snapshot.inverter("INV1") is not None
+    assert snapshot.inverter("INV1").value("etotal") == 42
+    assert snapshot.currency == "EUR"
+    assert snapshot.homekit is not None
+    assert snapshot.homekit.value("load") == 1351
+    assert snapshot.unavailable_inverter_sources == {"INV1": {"telemetry", "cabinets"}}
+    assert snapshot.unavailable_homekit_sources == {"statistics"}
+    charger = snapshot.ev_charger("EV1")
+    assert charger is not None
+    assert charger.unavailable_sources == {"telemetry", "detail"}
+    assert snapshot.to_legacy_payload() == original_payload
+    assert payload == original_payload
+
+
 def test_station_snapshot_rejects_invalid_payloads() -> None:
     with pytest.raises(UpdateFailed, match="invalid station data"):
         normalize_station_snapshot(
