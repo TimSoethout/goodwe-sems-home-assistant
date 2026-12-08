@@ -29,19 +29,7 @@ from .coordinator import (
     SemsCoordinator as SemsCoordinator,
 )
 from .coordinator import SemsDataUpdateCoordinator
-from .models import BatteryCabinet as BatteryCabinet
 from .models import SemsData as SemsData
-from .normalization import (
-    normalize_battery_cabinets,
-    normalize_cabinet_index,
-    normalize_energy_statistics_charts,
-    normalize_homekit,
-    normalize_inverters,
-    normalize_station_data,
-    normalize_unavailable_sources,
-    parse_battery_functions,
-    parse_battery_menu,
-)
 from .runtime import (
     SemsConfigEntry as SemsConfigEntry,
 )
@@ -52,31 +40,10 @@ from .runtime import (
     _acquire_shared_api,
     _async_release_api,
 )
-from .runtime import (
-    _is_shared_api_mapping as _is_shared_api_mapping,
-)
-from .runtime import (
-    _shared_clients as _shared_clients,
-)
-from .runtime import (
-    _SharedApi as _SharedApi,
-)
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-
-
-# Compatibility exports for existing imports.
-_normalize_energy_statistics_charts = normalize_energy_statistics_charts
-_normalize_unavailable_sources = normalize_unavailable_sources
-_normalize_inverters = normalize_inverters
-_normalize_cabinet_index = normalize_cabinet_index
-_normalize_battery_cabinets = normalize_battery_cabinets
-_normalize_homekit = normalize_homekit
-_normalize_station_data = normalize_station_data
-_parse_battery_menu = parse_battery_menu
-_parse_battery_functions = parse_battery_functions
 
 
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:

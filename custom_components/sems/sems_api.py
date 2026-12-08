@@ -1971,8 +1971,6 @@ class SemsApi:
             )
             unavailable_sources.add("telemetry")
 
-        if "pac" not in device_data and device_data.get("status") in (-1, 0):
-            device_data["pac"] = 0
         try:
             device_data.update(
                 self.getWebInverterTelecounting(

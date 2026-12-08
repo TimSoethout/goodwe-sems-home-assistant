@@ -244,12 +244,21 @@ class _EvChargerEntity(CoordinatorEntity[SemsCoordinator]):
                 continue
         return None
 
-    async def _async_command(self, method: Any, *args: Any) -> None:
+    async def _async_command(
+        self, method: Any, *args: Any, require_charge_mode: bool = False
+    ) -> None:
         product_model = self._charger.mode_info.get("productModel")
         if not product_model:
             raise HomeAssistantError(
                 f"Unable to control {redact_sensitive_text(self.entity_id or 'EV charger')}: charger model is unknown"
             )
+        if require_charge_mode:
+            mode = self._mode
+            if mode is None:
+                raise HomeAssistantError(
+                    f"Unable to control {redact_sensitive_text(self.entity_id or 'EV charger')}: charge mode is unknown"
+                )
+            args = (mode, *args)
         await self.coordinator.async_control(
             method,
             self.coordinator.station_id,
@@ -478,12 +487,14 @@ class EvChargerChargingSwitch(_EvChargerEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._async_command(
-            self.coordinator.sems_api.startEvCharging, self._mode or 0
+            self.coordinator.sems_api.startEvCharging,
+            require_charge_mode=True,
         )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._async_command(
-            self.coordinator.sems_api.stopEvCharging, self._mode or 0
+            self.coordinator.sems_api.stopEvCharging,
+            require_charge_mode=True,
         )
 
 

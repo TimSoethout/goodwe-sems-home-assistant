@@ -637,7 +637,20 @@ def test_ev_charger_config_number_ranges():
 
 
 async def test_ev_charger_commands_report_errors(hass: HomeAssistant) -> None:
-    """Test unknown models and rejected commands raise service errors."""
+    """Test unknown modes, unknown models, and rejected commands raise errors."""
+    coordinator = _coordinator({"mode_info": MODE_INFO, "detail": {}})
+    switch = EvChargerChargingSwitch(coordinator, CHARGER_SN)
+    switch.hass = hass
+    switch.entity_id = "switch.wallbox_start_charging"
+
+    with pytest.raises(HomeAssistantError, match="charge mode is unknown"):
+        await switch.async_turn_on()
+    with pytest.raises(HomeAssistantError, match="charge mode is unknown"):
+        await switch.async_turn_off()
+    coordinator.sems_api.startEvCharging.assert_not_called()
+    coordinator.sems_api.stopEvCharging.assert_not_called()
+    coordinator.async_control.assert_not_awaited()
+
     coordinator = _coordinator({"mode_info": {}, "detail": {}})
     switch = EvChargerChargingSwitch(coordinator, CHARGER_SN)
     switch.hass = hass
@@ -652,6 +665,7 @@ async def test_ev_charger_commands_report_errors(hass: HomeAssistant) -> None:
         coordinator.data.ev_chargers[CHARGER_SN] = charger
     charger.mode_info.clear()
     charger.mode_info.update(MODE_INFO)
+    charger.detail["chargeMode"] = 0
     coordinator.sems_api.startEvCharging.return_value = False
     with pytest.raises(HomeAssistantError, match="SEMS rejected"):
         await switch.async_turn_on()

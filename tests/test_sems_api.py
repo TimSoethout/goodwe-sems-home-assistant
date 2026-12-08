@@ -2591,6 +2591,7 @@ class TestSemsApi:
             "etotal": 21841.1,
         },
     )
+    @pytest.mark.parametrize("status", [-1, 0])
     @patch.object(SemsApi, "_get_web_energy_statistics", return_value=None)
     @patch.object(SemsApi, "getWebStationFlow", return_value={})
     @patch.object(SemsApi, "getWebInverterTelemetry", return_value={})
@@ -2602,15 +2603,16 @@ class TestSemsApi:
         mock_flow,
         mock_statistics,
         mock_telecounting,
+        status,
     ):
-        """Test a waiting inverter response with counters but no live telemetry."""
+        """Test waiting/offline discovery omits pac when live telemetry is missing."""
         mock_devices.return_value = [
             {
                 "sn": "SN1",
                 "name": "Zolder",
                 "subtype": "grid",
                 "deviceType": "INVERTER",
-                "status": 0,
+                "status": status,
             }
         ]
 
@@ -2621,10 +2623,9 @@ class TestSemsApi:
             "name": "Zolder",
             "subtype": "grid",
             "deviceType": "INVERTER",
-            "status": 0,
+            "status": status,
             "powerstation_id": "station",
             "model_type": "Zolder (grid)",
-            "pac": 0,
             "capacity": 3.0,
             "eday": 8.8,
             "eweek": 23.4,
