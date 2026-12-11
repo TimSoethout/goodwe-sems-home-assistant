@@ -33,6 +33,8 @@
 - If `.ha-core/` is available, consult its `AGENTS.md` and relevant skills under `.ha-core/.claude/skills/`, especially `ha-integration-knowledge`; use `ha-review` for code reviews and follow linked references when relevant.
 
 ## Development
+- Prefer the repository Dev Container as the primary validation environment when it is available. Run tests and lint/type checks from inside the container, using the installed virtual environment and the VS Code tasks for this repository; use `.ha-core/` and `bash .devcontainer/start-home-assistant --foreground` for Home Assistant integration validation.
+- If the Dev Container is unavailable or a check is not supported inside it, use the equivalent repository command from the host or HA Core workspace instead and report the environment limitation.
 - Tests: `python -m pytest tests/ -v`; in HA Core, add `--confcutdir=config/goodwe-sems-home-assistant`.
 - Checks: `ruff check custom_components/`, `ruff format --check custom_components/`, `mypy custom_components/ --ignore-missing-imports --python-version 3.14`, and `zuban check --python-executable .venv/bin/python --mode mypy --strict custom_components/`. Run the narrowest relevant tests for each change.
 - Redact sensitive information from logs.
