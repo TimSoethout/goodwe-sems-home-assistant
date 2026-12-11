@@ -177,8 +177,21 @@ def _async_migrate_station_scoped_homekit(
             _async_detach_device(dev_reg, legacy_device, entry.entry_id)
         return
     # Keep the device, with its area and name, for this station.
-    dev_reg.async_update_device(legacy_device.id, new_identifiers={station_identifier})
+    if (config_entry_id := _device_config_entry_id(legacy_device)) is not None:
+        if config_entry_id == entry.entry_id:
+            dev_reg.async_update_device(
+                legacy_device.id, new_identifiers={station_identifier}
+            )
+        else:
+            dev_reg.async_update_device(
+                legacy_device.id,
+                new_config_entry_id=entry.entry_id,
+                new_identifiers={station_identifier},
+            )
+        _LOGGER.info("Migrated the shared HomeKit device to a station-scoped device")
+        return
     # Older HA versions link one device to several config entries.
+    dev_reg.async_update_device(legacy_device.id, new_identifiers={station_identifier})
     for other_entry_id in _device_config_entry_ids(legacy_device) - {entry.entry_id}:
         dev_reg.async_update_device(
             legacy_device.id, remove_config_entry_id=other_entry_id
@@ -186,18 +199,32 @@ def _async_migrate_station_scoped_homekit(
     _LOGGER.info("Migrated the shared HomeKit device to a station-scoped device")
 
 
+def _device_config_entry_id(device: dr.DeviceEntry) -> str | None:
+    """Return the modern singular config-entry owner of a device."""
+    config_entry_id = getattr(device, "config_entry_id", None)
+    return config_entry_id if isinstance(config_entry_id, str) else None
+
+
 def _device_config_entry_ids(device: dr.DeviceEntry) -> set[str]:
     """Return the config entries of a device on old and new HA versions."""
-    config_entry_id = getattr(device, "config_entry_id", None)
-    if isinstance(config_entry_id, str):
+    config_entry_id = _device_config_entry_id(device)
+    if config_entry_id is not None:
         return {config_entry_id}
-    return set(device.config_entries)
+    # Compatibility for HA releases where devices could belong to several entries.
+    legacy_config_entries = getattr(device, "config_entries", None)
+    if isinstance(legacy_config_entries, (set, frozenset)):
+        return set(legacy_config_entries)
+    return set()
 
 
 def _async_detach_device(
     dev_reg: dr.DeviceRegistry, device: dr.DeviceEntry, entry_id: str
 ) -> None:
     """Remove a config entry from a device, removing the device if it was the last."""
+    if (config_entry_id := _device_config_entry_id(device)) is not None:
+        if config_entry_id == entry_id:
+            dev_reg.async_remove_device(device.id)
+        return
     if _device_config_entry_ids(device) - {entry_id}:
         dev_reg.async_update_device(device.id, remove_config_entry_id=entry_id)
     else:
