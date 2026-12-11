@@ -1268,12 +1268,16 @@ class SemsApi:
     def getLoginToken(self, userName: str, password: str) -> dict[str, Any] | None:
         """Get the login token for the SEMS API."""
         tried_login_modes: list[TokenType] = []
+        transport_failed = False
         for login_mode in self._get_login_mode_order():
             tried_login_modes.append(login_mode)
             try:
                 token = self._login_handler_for_mode(login_mode)(userName, password)
             except SemsRateLimitedError:
                 raise
+            except requests.ConnectionError, requests.Timeout:
+                transport_failed = True
+                continue
             except (requests.RequestException, ValueError, KeyError) as exception:
                 _LOGGER.warning(
                     "SEMS %s login transport failed; trying the next authentication method: %s",
@@ -1286,6 +1290,9 @@ class SemsApi:
                 # Keep preferred mode in sync even when login helpers are mocked in tests.
                 self._preferred_login_mode = login_mode
                 return token
+
+        if transport_failed:
+            raise SemsConnectionError("SEMS login transport failed")
 
         _LOGGER.warning(
             "Unable to authenticate with SEMS API; tried authentication methods: %s",
@@ -1356,6 +1363,10 @@ class SemsApi:
                 raise
             except SemsPermissionError:
                 raise
+            except (requests.ConnectionError, requests.Timeout) as exception:
+                raise SemsConnectionError(
+                    f"{operation_name} transport failed"
+                ) from exception
             except (requests.RequestException, ValueError, KeyError) as exception:
                 # _make_http_request already logged the failure.
                 _LOGGER.debug(

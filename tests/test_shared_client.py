@@ -26,7 +26,10 @@ from custom_components.sems.const import (
     GOODWE_SPELLING,
     account_key,
 )
-from custom_components.sems.coordinator import SemsDataUpdateCoordinator
+from custom_components.sems.coordinator import (
+    SemsDataUpdateCoordinator,
+    UpdateFailedUnreachable,
+)
 from custom_components.sems.models import (
     BatteryCabinet,
     InverterRecord,
@@ -43,6 +46,7 @@ from custom_components.sems.sems_api import (
     OutOfRetries,
     SemsApi,
     SemsAuthError,
+    SemsConnectionError,
     SemsPermissionError,
     SemsRateLimitedError,
 )
@@ -143,20 +147,65 @@ async def test_coordinator_passes_retry_after(hass: HomeAssistant) -> None:
 
 @pytest.mark.parametrize(
     "error",
-    [OutOfRetries("session rejected"), requests.ConnectionError("offline")],
-    ids=["api-error", "network-error"],
+    [
+        requests.ConnectionError("offline"),
+        requests.Timeout("timed out"),
+        SemsConnectionError("login transport offline"),
+    ],
+    ids=["connection-error", "timeout", "sems-login-error"],
 )
-async def test_coordinator_api_errors_become_update_failed(
+async def test_coordinator_connection_errors_become_unreachable(
     hass: HomeAssistant, error: Exception
 ) -> None:
-    """API and network errors are reported as communication errors."""
+    """Genuine network failures use the unreachable update failure."""
     entry = _entry(MOCK_STATION_ID_1)
     entry.add_to_hass(hass)
     api = SemsApi(hass, MOCK_USERNAME, MOCK_PASSWORD)
     coordinator = SemsDataUpdateCoordinator(hass, api, entry)
 
-    with _mock_api(get_data=error), pytest.raises(UpdateFailed):
+    with _mock_api(get_data=error), pytest.raises(UpdateFailedUnreachable):
         await coordinator._async_update_data()
+
+
+async def test_coordinator_connection_recovery(hass: HomeAssistant) -> None:
+    """A later successful poll recovers after an unreachable update failure."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+    api = SemsApi(hass, MOCK_USERNAME, MOCK_PASSWORD)
+    coordinator = SemsDataUpdateCoordinator(hass, api, entry)
+
+    with _mock_api(
+        get_data=[requests.ConnectionError("offline"), _get_data(MOCK_STATION_ID_1)]
+    ):
+        with pytest.raises(UpdateFailedUnreachable):
+            await coordinator._async_update_data()
+
+        recovered = await coordinator._async_update_data()
+
+    assert recovered.inverter(f"GW0000SN{MOCK_STATION_ID_1[:8]}") is not None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OutOfRetries("session rejected"),
+        requests.HTTPError("HTTP 500"),
+        SemsPermissionError("station", "denied"),
+    ],
+    ids=["api-retries-exhausted", "http-error", "permission-error"],
+)
+async def test_coordinator_api_errors_remain_update_failed(
+    hass: HomeAssistant, error: Exception
+) -> None:
+    """API, retry, and permission errors are not reachability failures."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+    api = SemsApi(hass, MOCK_USERNAME, MOCK_PASSWORD)
+    coordinator = SemsDataUpdateCoordinator(hass, api, entry)
+
+    with _mock_api(get_data=error), pytest.raises(UpdateFailed) as err:
+        await coordinator._async_update_data()
+    assert not isinstance(err.value, UpdateFailedUnreachable)
 
 
 async def test_coordinator_does_not_mask_programming_errors(

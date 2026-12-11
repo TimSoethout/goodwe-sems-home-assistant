@@ -1399,6 +1399,25 @@ class TestSemsApi:
 
         assert result is None
 
+    @pytest.mark.parametrize(
+        "network_error",
+        [
+            requests.ConnectionError("offline"),
+            requests.Timeout("timed out"),
+        ],
+    )
+    @patch.object(SemsApi, "_make_http_request")
+    def test_get_login_token_network_errors_propagate(
+        self,
+        mock_http_request,
+        network_error,
+    ):
+        """True login transport failures are not converted to credential failures."""
+        mock_http_request.side_effect = network_error
+
+        with pytest.raises(SemsConnectionError):
+            self.api.getLoginToken("test_user", "test_pass")
+
     @patch.object(SemsApi, "_get_web_login_token", return_value=None)
     def test_test_authentication_success(self, mock_web_login):
         """Test successful authentication test."""
@@ -1732,8 +1751,8 @@ class TestSemsApi:
         mock_http_request.assert_called_once()
         mock_login.assert_not_called()
 
-    def test_make_api_call_returns_none_for_transport_errors(self):
-        """Return no result after the HTTP layer has logged a transport failure."""
+    def test_make_api_call_maps_transport_errors(self):
+        """Map a transport failure to the dedicated SEMS connection error."""
         with (
             patch.object(
                 self.api,
@@ -1743,8 +1762,9 @@ class TestSemsApi:
             patch.object(
                 self.api, "_make_http_request", side_effect=requests.ConnectionError
             ),
+            pytest.raises(SemsConnectionError),
         ):
-            assert self.api._make_api_call("/endpoint") is None
+            self.api._make_api_call("/endpoint")
 
     def test_telecounting_token_error_is_not_error_logged(self, requests_mock, caplog):
         """Test a rejected token is raised for re-login, not logged as an error."""
@@ -1782,9 +1802,8 @@ class TestSemsApi:
             exc=requests.ConnectionError("Network error"),
         )
 
-        result = self.api.getLoginToken(self.username, self.password)
-
-        assert result is None
+        with pytest.raises(SemsConnectionError):
+            self.api.getLoginToken(self.username, self.password)
 
     @patch.object(SemsApi, "_make_http_request")
     def test_get_new_web_login_token_success(self, mock_http_request):
@@ -2056,6 +2075,29 @@ class TestSemsApi:
         mock_http_request.side_effect = SemsRateLimitedError(retry_after=300)
 
         with pytest.raises(SemsRateLimitedError):
+            self.api._make_api_call("/test/endpoint", operation_name="test API call")
+
+    @pytest.mark.parametrize(
+        "network_error",
+        [
+            requests.ConnectionError("offline"),
+            requests.Timeout("timed out"),
+        ],
+    )
+    @patch.object(SemsApi, "_make_http_request")
+    def test_make_api_call_network_errors_propagate(
+        self,
+        mock_http_request,
+        network_error,
+    ):
+        """Genuine transport failures propagate instead of becoming empty data."""
+        self.api._token = {
+            "token": "test-token",
+            "api": "https://eu-gateway.semsportal.com/web/sems",
+        }
+        mock_http_request.side_effect = network_error
+
+        with pytest.raises(SemsConnectionError):
             self.api._make_api_call("/test/endpoint", operation_name="test API call")
 
     @patch.object(SemsApi, "getLoginToken")
