@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -27,8 +26,6 @@ from .const import (
     homekit_device_id,
     homekit_station_serial,
     redact_sensitive_text,
-    redact_value,
-    scan_interval_seconds,
 )
 from .coordinator import (
     SemsCoordinator as SemsCoordinator,
@@ -83,27 +80,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: SemsConfigEntry) -> None
         if shared_acquired:
             await _async_release_api(hass, entry)
         raise
-
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
-
-
-async def _async_update_listener(hass: HomeAssistant, entry: SemsConfigEntry) -> None:
-    """Apply a changed update interval without reloading the entry.
-
-    A reload would refetch every station of the account at once; the new
-    interval instead takes effect from the next scheduled refresh.
-    """
-    coordinator = entry.runtime_data.coordinator
-    update_interval = timedelta(
-        seconds=scan_interval_seconds(entry.data, entry.options)
-    )
-    if coordinator.update_interval != update_interval:
-        _LOGGER.debug(
-            "SEMS - Update interval of station %s changed to %s",
-            redact_value(coordinator.station_id),
-            update_interval,
-        )
-        coordinator.update_interval = update_interval
 
 
 def _migrate_unique_ids(hass: HomeAssistant, migrations: dict[str, str]) -> None:
