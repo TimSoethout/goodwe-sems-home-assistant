@@ -9,7 +9,8 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
+from homeassistant.components.sensor import SensorStateClass
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform, UnitOfRatio
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -604,6 +605,23 @@ def test_ev_charger_entities_handle_missing_and_invalid_values():
     assert number.native_value is None
     # Unknown rated power falls back to a 22 kW charger.
     assert (number.native_min_value, number.native_max_value) == (4.2, 22.0)
+
+
+def test_ev_charger_percentage_factor_uses_unit_of_ratio():
+    """Dynamic percentage factors use the ratio unit enum."""
+    coordinator = _coordinator({"factors": {"battery": {"value": 42, "unit": "%"}}})
+
+    factor = EvChargerFactorSensor(
+        coordinator,
+        CHARGER_SN,
+        "battery",
+        {"value": 42, "unit": "%"},
+    )
+
+    assert factor.native_value == 42
+    assert factor.native_unit_of_measurement == UnitOfRatio.PERCENTAGE
+    assert factor.device_class is None
+    assert factor.state_class == SensorStateClass.MEASUREMENT
 
 
 def test_ev_charger_status_without_work_status():

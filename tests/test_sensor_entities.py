@@ -17,6 +17,7 @@ from homeassistant.const import (
     CONF_USERNAME,
     STATE_UNAVAILABLE,
     Platform,
+    UnitOfRatio,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -1041,7 +1042,7 @@ async def test_captured_semsplus_hybrid_and_statistics_reach_sensors(
         (f"{inverter_sn}-power", 897, "W"),
         (f"{inverter_sn}-eChargeDay", 20.3, "kWh"),
         (f"{inverter_sn}-0-pbattery", 796.08, "W"),
-        (f"{inverter_sn}-0-soc", 99, "%"),
+        (f"{inverter_sn}-0-soc", 99, UnitOfRatio.PERCENTAGE),
         (f"{inverter_sn}-0-bms_temperature", 23.9, "°C"),
         (f"{homekit_sn}-pv", 77.72, "W"),
         (f"{homekit_sn}-grid", -1, "W"),
@@ -2045,7 +2046,10 @@ async def test_homekit_powerflow_values_from_api_fixture(
     daily_sufficiency_state = hass.states.get(daily_sufficiency_entity_id)
     assert daily_sufficiency_state is not None
     assert float(daily_sufficiency_state.state) == 58.03
-    assert daily_sufficiency_state.attributes.get("unit_of_measurement") == "%"
+    assert (
+        daily_sufficiency_state.attributes.get("unit_of_measurement")
+        == UnitOfRatio.PERCENTAGE
+    )
 
 
 @pytest.mark.parametrize(
