@@ -15,6 +15,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import update_coordinator as update_coordinator
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -41,8 +42,20 @@ from .sems_api import (
     OutOfRetries,
     SemsApi,
     SemsAuthError,
+    SemsConnectionError,
     SemsPermissionError,
     SemsRateLimitedError,
+)
+
+
+class _FallbackUpdateFailedUnreachable(UpdateFailed):
+    """Compatibility fallback before Home Assistant provides the exception."""
+
+
+UpdateFailedUnreachable: type[UpdateFailed] = getattr(
+    update_coordinator,
+    "UpdateFailedUnreachable",
+    _FallbackUpdateFailedUnreachable,
 )
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
@@ -376,6 +389,14 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
             raise UpdateFailed(
                 f"SEMS API rate limited (retry after {err.retry_after}s)",
                 retry_after=err.retry_after,
+            ) from err
+        except (
+            SemsConnectionError,
+            requests.ConnectionError,
+            requests.Timeout,
+        ) as err:
+            raise UpdateFailedUnreachable(
+                f"SEMS API is unreachable: {redact_for_log(str(err))}"
             ) from err
         except (HomeAssistantError, requests.RequestException) as err:
             raise UpdateFailed(
