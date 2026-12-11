@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+## 12.0.0-beta.2 - 2026-12-11
+
+## Improve account setup and device-registry compatibility
+
+- Prevent duplicate account entry reloads and keep transient SEMS API failures
+  classified as unavailable instead of permanent setup failures.
+- Modernize config-entry exception handling, device-registry migration, and
+  sensor percentage units for current Home Assistant APIs.
+
+### Compatibility and limitations
+
+- This beta requires HACS prerelease updates to be enabled.
+- Legacy Home Assistant device-registry APIs remain supported as fallbacks.
+
+### Related
+
+- [#374](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/374) -
+  modernize deprecated percentage units.
+- [#375](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/375) -
+  modernize config-entry exception handling.
+- [#376](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/376) -
+  modernize device-registry migration.
+- [#377](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/377) -
+  prevent duplicate entry reloads.
+- [#378](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/378) -
+  classify transient SEMS failures as unavailable.
+
+### Contributors
+
+- [@TimSoethout](https://github.com/TimSoethout) - implementation and release
+  preparation.
+- [@Copilot](https://github.com/apps/copilot-swe-agent) - implementation and
+  regression coverage.
+
 ## 12.0.0-beta.1 - 2026-12-08
 
 ## Improve station, micro-inverter, and EV charger availability
