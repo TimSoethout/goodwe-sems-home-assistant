@@ -1,4 +1,5 @@
 {
+    "chat.plugins.enabled": true,
     "python.testing.pytestArgs": [
         "tests"
     ],
