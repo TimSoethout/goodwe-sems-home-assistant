@@ -9,6 +9,11 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryError,
+    ConfigEntryNotReady,
+)
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -53,27 +58,33 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: SemsConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: SemsConfigEntry) -> None:
     """Set up sems from a config entry."""
-    _async_migrate_station_scoped_homekit(hass, entry)
-    shared = _acquire_shared_api(hass, entry)
-    sems_api = shared.api
-    coordinator = SemsDataUpdateCoordinator(
-        hass, sems_api, entry, poll_lock=shared.poll_lock
-    )
-    entry.runtime_data = SemsRuntimeData(api=sems_api, coordinator=coordinator)
-
+    shared_acquired = False
     try:
-        await coordinator.async_config_entry_first_refresh()
-        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        try:
+            _async_migrate_station_scoped_homekit(hass, entry)
+            shared = _acquire_shared_api(hass, entry)
+            shared_acquired = True
+            sems_api = shared.api
+            coordinator = SemsDataUpdateCoordinator(
+                hass, sems_api, entry, poll_lock=shared.poll_lock
+            )
+            entry.runtime_data = SemsRuntimeData(api=sems_api, coordinator=coordinator)
+            await coordinator.async_config_entry_first_refresh()
+            await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        except ConfigEntryAuthFailed, ConfigEntryNotReady, ConfigEntryError:
+            raise
+        except Exception as err:
+            raise ConfigEntryError("Failed to set up the SEMS integration") from err
     except BaseException:
         # A failed setup is not unloaded, so release the client here. This
-        # covers both the first refresh and forwarding to the platforms.
-        await _async_release_api(hass, entry)
+        # covers first-refresh, authentication, and platform setup failures.
+        if shared_acquired:
+            await _async_release_api(hass, entry)
         raise
 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
-    return True
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: SemsConfigEntry) -> None:
@@ -231,27 +242,27 @@ def _async_detach_device(
         dev_reg.async_remove_device(device.id)
 
 
-async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Migrate old config entries."""
     if entry.version > 2:
-        _LOGGER.error("Cannot migrate entry version %s", entry.version)
-        return False
+        message = f"Cannot migrate entry version {entry.version}"
+        _LOGGER.error(message)
+        raise ConfigEntryError(message)
 
     if entry.version < 2:
-        station_id = entry.data.get(CONF_STATION_ID)
-        if entry.unique_id is None and isinstance(station_id, str) and station_id:
-            hass.config_entries.async_update_entry(
-                entry, version=2, unique_id=station_id
-            )
-        else:
-            hass.config_entries.async_update_entry(entry, version=2)
+        try:
+            station_id = entry.data.get(CONF_STATION_ID)
+            if entry.unique_id is None and isinstance(station_id, str) and station_id:
+                hass.config_entries.async_update_entry(
+                    entry, version=2, unique_id=station_id
+                )
+            else:
+                hass.config_entries.async_update_entry(entry, version=2)
+        except Exception as err:
+            raise ConfigEntryError("Failed to migrate the SEMS config entry") from err
 
-    return True
 
-
-async def async_unload_entry(hass: HomeAssistant, entry: SemsConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: SemsConfigEntry) -> None:
     """Unload a config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        await _async_release_api(hass, entry)
-    return unload_ok
+    await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
+    await _async_release_api(hass, entry)

@@ -15,11 +15,17 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryError,
+)
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.sems import _device_config_entry_ids
+from custom_components.sems import (
+    _device_config_entry_ids,
+    async_setup_entry,
+)
 from custom_components.sems.const import (
     CONF_STATION_ID,
     DOMAIN,
@@ -632,6 +638,29 @@ async def test_entries_of_one_account_share_one_client(hass: HomeAssistant) -> N
         assert entry_1.runtime_data.api is not shared
 
 
+async def test_failed_platform_unload_keeps_shared_client(
+    hass: HomeAssistant,
+) -> None:
+    """A failed platform unload stays failed and does not release the shared client."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+
+    with _mock_api(), patch.object(SemsApi, "close") as mock_close:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        with patch.object(
+            hass.config_entries,
+            "async_unload_platforms_or_raise",
+            side_effect=ConfigEntryError("platform unload failed"),
+        ):
+            assert not await hass.config_entries.async_unload(entry.entry_id)
+
+        assert entry.state is ConfigEntryState.FAILED_UNLOAD
+        assert account_key(MOCK_USERNAME) in _shared_clients(hass)
+        mock_close.assert_not_called()
+
+
 async def test_shared_account_station_polls_are_serialized(
     hass: HomeAssistant,
 ) -> None:
@@ -714,6 +743,58 @@ async def test_failed_setup_releases_client(hass: HomeAssistant) -> None:
     await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_auth_failed_setup_releases_client(
+    hass: HomeAssistant,
+) -> None:
+    """Authentication failures propagate and release the shared client."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+
+    with (
+        patch.object(
+            SemsDataUpdateCoordinator,
+            "async_config_entry_first_refresh",
+            side_effect=ConfigEntryAuthFailed("rejected"),
+        ),
+        patch.object(SemsApi, "close") as mock_close,
+        pytest.raises(ConfigEntryAuthFailed),
+    ):
+        await async_setup_entry(hass, entry)
+
+    mock_close.assert_called_once()
+    assert not hass.data[DOMAIN]["clients"]
+
+
+async def test_platform_setup_failure_is_config_entry_error(
+    hass: HomeAssistant,
+) -> None:
+    """Unexpected platform setup failures use ConfigEntryError and release the client."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+
+    with (
+        patch.object(
+            SemsDataUpdateCoordinator,
+            "async_config_entry_first_refresh",
+            return_value=None,
+        ),
+        patch.object(SemsApi, "close") as mock_close,
+        patch.object(
+            hass.config_entries,
+            "async_forward_entry_setups",
+            side_effect=RuntimeError("platform setup failed"),
+        ),
+        pytest.raises(
+            ConfigEntryError,
+            match="Failed to set up the SEMS integration",
+        ),
+    ):
+        await async_setup_entry(hass, entry)
+
+    mock_close.assert_called_once()
+    assert not hass.data[DOMAIN]["clients"]
+
+
 async def test_reconfigure_username_release_removes_old_shared_client(
     hass: HomeAssistant,
 ) -> None:
@@ -738,7 +819,7 @@ async def test_reconfigure_username_release_removes_old_shared_client(
             "getPowerStationIds",
             return_value=[MOCK_STATION_ID_1],
         ),
-        patch("custom_components.sems.async_setup_entry", return_value=True),
+        patch("custom_components.sems.async_setup_entry", return_value=None),
         patch.object(SemsApi, "close") as mock_close,
     ):
         result = await hass.config_entries.flow.async_configure(
@@ -782,7 +863,7 @@ async def test_reauth_updates_all_entries_of_the_account(
 
     with (
         patch.object(SemsApi, "test_authentication", return_value=True),
-        patch("custom_components.sems.async_setup_entry", return_value=True),
+        patch("custom_components.sems.async_setup_entry", return_value=None),
         patch.object(SemsApi, "close") as mock_close,
     ):
         result = await hass.config_entries.flow.async_configure(
