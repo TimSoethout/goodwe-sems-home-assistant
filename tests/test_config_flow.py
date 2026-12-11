@@ -16,7 +16,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryError, HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
@@ -112,7 +112,7 @@ def mock_setup_entry():
     """Prevent the integration from being set up during config flow tests."""
     with patch(
         "custom_components.sems.async_setup_entry",
-        return_value=True,
+        return_value=None,
     ) as mock:
         yield mock
 
@@ -479,9 +479,58 @@ async def test_migrate_entry_sets_unique_id_from_station_id(
     )
     entry.add_to_hass(hass)
 
-    assert await async_migrate_entry(hass, entry)
+    assert await async_migrate_entry(hass, entry) is None
     assert entry.version == 2
     assert entry.unique_id == MOCK_STATION_ID_1
+
+
+async def test_migrate_entry_rejects_future_version(
+    hass: HomeAssistant,
+) -> None:
+    """A config entry from a future major version raises a migration error."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        unique_id=MOCK_STATION_ID_1,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    with pytest.raises(ConfigEntryError, match="Cannot migrate entry version 3"):
+        await async_migrate_entry(hass, entry)
+
+
+async def test_migrate_entry_wraps_update_failure(
+    hass: HomeAssistant,
+) -> None:
+    """Unexpected migration update failures become ConfigEntryError."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=1,
+        unique_id=None,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch.object(
+            hass.config_entries,
+            "async_update_entry",
+            side_effect=RuntimeError("migration update failed"),
+        ),
+        pytest.raises(
+            ConfigEntryError, match="Failed to migrate the SEMS config entry"
+        ),
+    ):
+        await async_migrate_entry(hass, entry)
 
 
 async def test_rate_limited_shows_retry_after(

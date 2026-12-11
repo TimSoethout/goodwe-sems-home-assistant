@@ -501,6 +501,42 @@ async def test_shared_device_with_entities_of_both_stations_is_kept(
     assert device.config_entry_id == owner.entry_id
 
 
+async def test_modern_migration_moves_device_to_current_station(
+    hass: HomeAssistant,
+) -> None:
+    """Modern ownership is moved and identifiers are replaced together."""
+    import custom_components.sems as sems
+
+    owner = _entry(MOCK_STATION_ID_1)
+    owner.add_to_hass(hass)
+    legacy_device = _legacy_device(hass, owner)
+    _add_legacy_entities(hass, owner, LEGACY_SERIAL, legacy_device.id)
+    dev_reg = dr.async_get(hass)
+    updates: list[dict[str, Any]] = []
+    update_device = dev_reg.async_update_device
+
+    def _update_device(device_id: str, **kwargs: Any) -> Any:
+        updates.append(kwargs)
+        return update_device(device_id, **kwargs)
+
+    with (
+        patch.object(
+            sems,
+            "_device_config_entry_id",
+            return_value="other-entry",
+        ),
+        patch.object(dev_reg, "async_update_device", side_effect=_update_device),
+    ):
+        sems._async_migrate_station_scoped_homekit(hass, owner)
+
+    assert updates == [
+        {
+            "new_config_entry_id": owner.entry_id,
+            "new_identifiers": {_station_device(MOCK_STATION_ID_1)},
+        }
+    ]
+
+
 async def test_shared_device_of_older_ha_is_unlinked_from_other_stations(
     hass: HomeAssistant,
 ) -> None:
@@ -524,6 +560,11 @@ async def test_shared_device_of_older_ha_is_unlinked_from_other_stations(
     with (
         patch.object(
             sems,
+            "_device_config_entry_id",
+            return_value=None,
+        ),
+        patch.object(
+            sems,
             "_device_config_entry_ids",
             return_value={owner.entry_id, "other-entry"},
         ),
@@ -544,9 +585,27 @@ def test_device_config_entry_ids_supports_multi_entry_devices() -> None:
     from custom_components.sems import _device_config_entry_ids
 
     single = SimpleNamespace(config_entry_id="a", config_entries={"a"})
-    multi = SimpleNamespace(config_entries={"a", "b"})
+    multi = SimpleNamespace(config_entry_id=None, config_entries={"a", "b"})
     assert _device_config_entry_ids(single) == {"a"}
     assert _device_config_entry_ids(multi) == {"a", "b"}
+
+
+def test_modern_detach_device_removes_only_owning_device() -> None:
+    """Modern HA devices are removed only when detaching their owner."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from custom_components.sems import _async_detach_device
+
+    dev_reg = MagicMock()
+    owner = SimpleNamespace(id="owner-device", config_entry_id="a")
+    other = SimpleNamespace(id="other-device", config_entry_id="b")
+
+    _async_detach_device(dev_reg, owner, "a")
+    _async_detach_device(dev_reg, other, "a")
+
+    dev_reg.async_remove_device.assert_called_once_with("owner-device")
+    dev_reg.async_update_device.assert_not_called()
 
 
 @pytest.mark.parametrize(

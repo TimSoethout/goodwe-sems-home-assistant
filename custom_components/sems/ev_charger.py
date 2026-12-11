@@ -18,13 +18,13 @@ from homeassistant.components.sensor import (
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
-    PERCENTAGE,
     EntityCategory,
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
     UnitOfEnergy,
     UnitOfFrequency,
     UnitOfPower,
+    UnitOfRatio,
     UnitOfTemperature,
     UnitOfTime,
 )
@@ -110,7 +110,7 @@ _UNIT_MAP: dict[str, tuple[SensorDeviceClass | None, str, SensorStateClass]] = {
         UnitOfTemperature.CELSIUS,
         SensorStateClass.MEASUREMENT,
     ),
-    "%": (None, PERCENTAGE, SensorStateClass.MEASUREMENT),
+    "%": (None, UnitOfRatio.PERCENTAGE, SensorStateClass.MEASUREMENT),
 }
 
 
