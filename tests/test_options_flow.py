@@ -163,14 +163,18 @@ async def test_options_flow_updates_all_stations_of_the_account(
     await hass.async_block_till_done()
     coordinator_1 = entry_1.runtime_data.coordinator
     coordinator_2 = entry_2.runtime_data.coordinator
+    assert entry_1.update_listeners == []
+    assert entry_2.update_listeners == []
     refreshes = mock_api.call_count
 
-    result = await hass.config_entries.options.async_init(entry_1.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_SCAN_INTERVAL: 300}
-    )
+    with patch.object(hass.config_entries, "async_schedule_reload") as schedule_reload:
+        result = await hass.config_entries.options.async_init(entry_1.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_SCAN_INTERVAL: 300}
+        )
     await hass.async_block_till_done()
 
+    schedule_reload.assert_not_called()
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert entry_1.options == {CONF_SCAN_INTERVAL: 300}
     assert entry_2.options == {"unrelated": True, CONF_SCAN_INTERVAL: 300}

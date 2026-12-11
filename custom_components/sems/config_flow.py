@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from datetime import timedelta
 from typing import Any
 
 import probatio
 from homeassistant import config_entries
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL, CONF_USERNAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import AbortFlow
@@ -26,7 +28,7 @@ from .const import (
     redact_value,
     scan_interval_seconds,
 )
-from .runtime import _async_release_api
+from .runtime import SemsConfigEntry, _async_release_api
 from .sems_api import SemsApi, SemsRateLimitedError
 
 _LOGGER = logging.getLogger(__name__)
@@ -47,9 +49,7 @@ STEP_REAUTH_DATA_SCHEMA = probatio.Schema({probatio.Required(CONF_PASSWORD): str
 
 
 @callback
-def _account_entries(
-    hass: HomeAssistant, username: str
-) -> list[config_entries.ConfigEntry]:
+def _account_entries(hass: HomeAssistant, username: str) -> list[SemsConfigEntry]:
     """Return the config entries (stations) of one SEMS account."""
     key = account_key(username)
     return [
@@ -117,7 +117,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         station_id = station_ids[0]
         await self.async_set_unique_id(station_id)
-        self._abort_if_unique_id_configured()
+        self._abort_if_unique_id_configured(reload_on_update=False)
         _LOGGER.debug(
             "SEMS - Creating entry for station %s",
             redact_value(station_id),
@@ -227,9 +227,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         entry, data={**entry.data, CONF_PASSWORD: password}
                     )
                     self.hass.config_entries.async_schedule_reload(entry.entry_id)
-                return self.async_update_reload_and_abort(
+                result = self.async_update_and_abort(
                     reauth_entry, data_updates={CONF_PASSWORD: password}
                 )
+                self.hass.config_entries.async_schedule_reload(reauth_entry.entry_id)
+                return result
             finally:
                 if api is not None:
                     await self.hass.async_add_executor_job(api.close)
@@ -330,8 +332,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                 entry.entry_id
                             )
 
-                        self.hass.config_entries.async_update_entry(
+                        result = self.async_update_and_abort(
                             reconfigure_entry,
+                            reason="reconfigure_successful",
                             title=f"Inverter {station_id}",
                             unique_id=station_id,
                             data={
@@ -341,10 +344,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                 CONF_STATION_ID: station_id,
                             },
                         )
-                        return self.async_update_reload_and_abort(
-                            reconfigure_entry,
-                            reason="reconfigure_successful",
+                        self.hass.config_entries.async_schedule_reload(
+                            reconfigure_entry.entry_id
                         )
+                        return result
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=probatio.Schema(
@@ -372,7 +375,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Auto-create an entry for an additional discovered station."""
         station_id = str(import_data.get(CONF_STATION_ID, ""))
         await self.async_set_unique_id(station_id)
-        self._abort_if_unique_id_configured()
+        self._abort_if_unique_id_configured(reload_on_update=False)
         _LOGGER.debug(
             "SEMS - Auto-adding station %s from multi-station discovery",
             redact_value(station_id),
@@ -408,12 +411,14 @@ class SemsOptionsFlow(config_entries.OptionsFlow):
 
         if user_input is not None:
             scan_interval = user_input[CONF_SCAN_INTERVAL]
-            for other in stations:
-                if other.entry_id == entry.entry_id:
-                    continue
+            update_interval = timedelta(seconds=scan_interval)
+            for station in stations:
                 self.hass.config_entries.async_update_entry(
-                    other, options={**other.options, CONF_SCAN_INTERVAL: scan_interval}
+                    station,
+                    options={**station.options, CONF_SCAN_INTERVAL: scan_interval},
                 )
+                if station.state is ConfigEntryState.LOADED:
+                    station.runtime_data.coordinator.update_interval = update_interval
             return self.async_create_entry(
                 data={**entry.options, CONF_SCAN_INTERVAL: scan_interval}
             )

@@ -24,6 +24,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.sems import async_migrate_entry
 from custom_components.sems.config_flow import (
     CannotConnect,
+    ConfigFlow,
     InvalidAuth,
     _normalize_station_ids,
     validate_credentials,
@@ -308,6 +309,22 @@ async def test_single_station_already_configured_aborts(
 
     result = await _init_flow(hass)
 
+    original_abort_if_unique = ConfigFlow._abort_if_unique_id_configured
+
+    def assert_no_reload_on_duplicate(
+        flow: ConfigFlow,
+        updates: dict | None = None,
+        reload_on_update: bool = True,
+        **kwargs,
+    ) -> None:
+        assert reload_on_update is False
+        original_abort_if_unique(
+            flow,
+            updates,
+            reload_on_update,
+            **kwargs,
+        )
+
     with (
         patch(
             "custom_components.sems.sems_api.SemsApi.test_authentication",
@@ -316,6 +333,11 @@ async def test_single_station_already_configured_aborts(
         patch(
             "custom_components.sems.sems_api.SemsApi.getPowerStationIds",
             return_value=MOCK_STATION_ID_1,
+        ),
+        patch.object(
+            ConfigFlow,
+            "_abort_if_unique_id_configured",
+            new=assert_no_reload_on_duplicate,
         ),
     ):
         result = await hass.config_entries.flow.async_configure(

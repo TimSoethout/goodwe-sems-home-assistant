@@ -26,6 +26,7 @@ from custom_components.sems.const import (
     GOODWE_SPELLING,
     account_key,
 )
+from custom_components.sems.config_flow import ConfigFlow
 from custom_components.sems.coordinator import SemsDataUpdateCoordinator
 from custom_components.sems.models import (
     BatteryCabinet,
@@ -678,6 +679,8 @@ async def test_reconfigure_username_release_removes_old_shared_client(
         assert await hass.config_entries.async_setup(entry_1.entry_id)
         await hass.async_block_till_done()
 
+    assert entry_1.update_listeners == []
+    assert entry_2.update_listeners == []
     old_key = account_key(MOCK_USERNAME)
     assert old_key in _shared_clients(hass)
 
@@ -691,6 +694,8 @@ async def test_reconfigure_username_release_removes_old_shared_client(
         ),
         patch("custom_components.sems.async_setup_entry", return_value=True),
         patch.object(SemsApi, "close") as mock_close,
+        patch.object(hass.config_entries, "async_schedule_reload") as schedule_reload,
+        patch.object(ConfigFlow, "async_update_reload_and_abort") as reload_helper,
     ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -702,6 +707,12 @@ async def test_reconfigure_username_release_removes_old_shared_client(
         )
         await hass.async_block_till_done()
 
+    assert schedule_reload.call_count == 2
+    assert {call.args[0] for call in schedule_reload.call_args_list} == {
+        entry_1.entry_id,
+        entry_2.entry_id,
+    }
+    reload_helper.assert_not_called()
     assert result["type"] == FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert old_key not in _shared_clients(hass)
@@ -735,6 +746,7 @@ async def test_reauth_updates_all_entries_of_the_account(
         patch.object(SemsApi, "test_authentication", return_value=True),
         patch("custom_components.sems.async_setup_entry", return_value=True),
         patch.object(SemsApi, "close") as mock_close,
+        patch.object(ConfigFlow, "async_update_reload_and_abort") as reload_helper,
     ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_PASSWORD: "new_password"}
@@ -746,6 +758,7 @@ async def test_reauth_updates_all_entries_of_the_account(
     assert entry_1.data[CONF_PASSWORD] == "new_password"
     assert entry_2.data[CONF_PASSWORD] == "new_password"
     assert other_account.data[CONF_PASSWORD] == MOCK_PASSWORD
+    reload_helper.assert_not_called()
     mock_close.assert_called_once()
 
 
