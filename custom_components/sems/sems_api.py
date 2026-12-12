@@ -2813,6 +2813,15 @@ class SemsApi:
 
     @staticmethod
     def _web_pv_source(flow: dict[str, Any]) -> str:
+        # A valid zero PV reading must not be replaced by AC output,
+        # which may include battery discharge on GoodWe inverters.
+        if (
+            flow.get("isGoodweInverter") is True
+            and SemsApi._numeric_web_factor(flow, "pSystem") == 0
+            and SemsApi._numeric_web_factor(flow, "pThird") in (None, 0)
+        ):
+            return "pSystem"
+
         sources = ("pSystem", "pThird", "pAc")
         pv_source = next((source for source in sources if source in flow), "pAc")
         for source in sources:
