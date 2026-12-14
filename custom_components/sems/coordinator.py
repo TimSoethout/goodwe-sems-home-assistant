@@ -34,7 +34,10 @@ from .models import (
     StationSnapshot,
 )
 from .normalization import (
+    DEFAULT_IMMEDIATE_CHARGING_ADDRESSES,
+    immediate_charging_candidates,
     normalize_cabinet_index,
+    normalize_immediate_charging_response,
     normalize_station_snapshot,
     parse_battery_functions,
 )
@@ -276,24 +279,40 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
             return None
 
         immediate_charging: dict[str, ImmediateChargingState] = {}
-        for inverter_sn in batteries:
-            try:
-                immediate_charging_result = await self.hass.async_add_executor_job(
-                    self.sems_api.getBatteryImmediateChargingStates, inverter_sn
+        for inverter_sn, cabinets in batteries.items():
+            state_data: dict[str, Any] | None = None
+            addresses = DEFAULT_IMMEDIATE_CHARGING_ADDRESSES
+            # Try the IDs from the inverter's own function menu first, then the
+            # built-in IDs.
+            for candidate_addresses, addr_func_map in (
+                *immediate_charging_candidates(cabinets),
+                (DEFAULT_IMMEDIATE_CHARGING_ADDRESSES, None),
+            ):
+                try:
+                    immediate_charging_result = await self.hass.async_add_executor_job(
+                        partial(
+                            self.sems_api.getBatteryImmediateChargingStates,
+                            inverter_sn,
+                            addr_func_map=addr_func_map,
+                        )
+                    )
+                except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
+                    immediate_charging_result = None
+                    _LOGGER.debug(
+                        "Immediate-charging state request failed for %s (%s)",
+                        redact_value(inverter_sn),
+                        type(err).__name__,
+                    )
+                result_data = normalize_immediate_charging_response(
+                    immediate_charging_result
                 )
-            except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
-                immediate_charging_result = None
-                _LOGGER.debug(
-                    "Immediate-charging state request failed for %s (%s)",
-                    redact_value(inverter_sn),
-                    type(err).__name__,
-                )
-            state_data = (
-                immediate_charging_result.get("data")
-                if isinstance(immediate_charging_result, dict)
-                else None
-            )
-            if not isinstance(state_data, dict):
+                if result_data is not None and any(
+                    address in result_data for address in candidate_addresses
+                ):
+                    state_data = result_data
+                    addresses = candidate_addresses
+                    break
+            if state_data is None:
                 # Leave the inverter out so its entities become unavailable
                 # instead of reporting a disabled function.
                 _LOGGER.debug(
@@ -301,10 +320,11 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                     redact_value(inverter_sn),
                 )
                 continue
+            enabled_address, soc_address, power_address = addresses
             immediate_charging[inverter_sn] = ImmediateChargingState(
-                enabled=bool(state_data.get("47545", 0)),
-                end_charge_soc=state_data.get("47546", 0),
-                charging_power=state_data.get("47603", 0),
+                enabled=bool(state_data.get(enabled_address, 0)),
+                end_charge_soc=state_data.get(soc_address, 0),
+                charging_power=state_data.get(power_address, 0),
             )
 
         return immediate_charging

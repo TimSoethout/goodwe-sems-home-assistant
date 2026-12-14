@@ -316,6 +316,63 @@ def parse_battery_menu(functions: dict[str, Any]) -> dict[str, BatteryFunction]:
     return parsed
 
 
+DEFAULT_IMMEDIATE_CHARGING_ADDRESSES = ("47545", "47546", "47603")
+
+
+def normalize_immediate_charging_response(result: Any) -> dict[str, Any] | None:
+    """Return the address-to-value state from a SEMS state response.
+
+    The SEMS web API returns the state dictionary directly, while some callers
+    keep the full ``{"data": {...}}`` envelope. Both shapes are accepted. A
+    ``data: null`` envelope, a ``read_fail`` code, or an empty state is no state
+    at all, so callers never mistake a failed read for a disabled function.
+    """
+    if not isinstance(result, dict):
+        return None
+    if "data" in result:
+        result = result["data"]
+        if not isinstance(result, dict):
+            return None
+    elif result.get("code") == "read_fail":
+        return None
+    return result or None
+
+
+def immediate_charging_candidates(
+    cabinets: dict[str, BatteryRecord],
+) -> list[tuple[tuple[str, str, str], dict[str, str]]]:
+    """Build the immediate-charging state reads from the function menu IDs.
+
+    The function IDs differ between inverter models, so the state read uses the
+    IDs from the battery function menu. One read is built per way of switching
+    the function on or off (``stop_charging``, ``immediate_charge``), each with
+    the end SoC and charging power functions.
+    """
+    candidates: list[tuple[tuple[str, str, str], dict[str, str]]] = []
+    for cabinet in cabinets.values():
+        for switch_key in ("stop_charging", "immediate_charge"):
+            addresses: list[str] = []
+            addr_func_map: dict[str, str] = {}
+            for key in (switch_key, "end_charge_soc", "bat_immediate_charge_power"):
+                function = cabinet.functions.get(key)
+                if function is None:
+                    break
+                address = function.address
+                function_id = function.id
+                if not isinstance(address, str) or not isinstance(function_id, str):
+                    break
+                addresses.append(address)
+                addr_func_map[address] = function_id
+            else:
+                candidate = (
+                    (addresses[0], addresses[1], addresses[2]),
+                    addr_func_map,
+                )
+                if candidate not in candidates:
+                    candidates.append(candidate)
+    return candidates
+
+
 def parse_battery_functions(
     function_responses: dict[str, dict[str, dict[str, Any]]],
     battery_cabinets: tuple[BatteryCabinet, ...],
