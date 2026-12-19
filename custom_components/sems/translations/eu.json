@@ -1,0 +1,148 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "Gailua dagoeneko konfiguratuta dago",
+      "reauth_successful": "Berriro autentifikatu da",
+      "reconfigure_successful": "Kontua eta instalazioa eguneratu dira"
+    },
+    "error": {
+      "cannot_connect": "Ezin izan da konektatu",
+      "invalid_auth": "Autentifikazio baliogabea",
+      "unknown": "Ustekabeko errorea",
+      "no_stations_found": "Ez da instalaziorik aurkitu kontu honetan",
+      "station_not_available": "Hautatutako instalazioa ez dago erabilgarri kontu honetarako",
+      "station_already_configured": "Hautatutako instalazioa dagoeneko konfiguratuta dago",
+      "rate_limited": "SEMS-ek kontu honetako eskaerak mugatzen ari da. Saiatu berriro {retry_after} segundo barru."
+    },
+    "step": {
+      "user": {
+        "data": {
+          "password": "Pasahitza",
+          "username": "Erabiltzaile-izena",
+          "scan_interval": "Eguneratze-tartea (segundoak)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Autentifikatu berriro integrazioa",
+        "description": "SEMS-ek {username} erabiltzailearen kredentzialak baztertu ditu. Sartu uneko pasahitza; kontu honetako instalazio guztiak eguneratuko dira.",
+        "data": {
+          "password": "Pasahitza"
+        }
+      },
+      "reconfigure": {
+        "title": "Berriro konfiguratu GoodWe SEMS",
+        "description": "Eguneratu sarrera honen kontuaren kredentzialak eta instalazioa.",
+        "data": {
+          "username": "Erabiltzaile-izena",
+          "password": "Pasahitza",
+          "powerstation_id": "Instalazioaren IDa"
+        }
+      }
+    }
+  },
+  "title": "GoodWe SEMS PV API",
+  "entity": {
+    "sensor": {
+      "ev_status": {
+        "name": "Egoera",
+        "state": {
+          "available": "Erabilgarri",
+          "charging": "Kargatzen",
+          "fault": "Akatsa",
+          "maintenance": "Mantentze-lanak",
+          "offline": "Lineaz kanpo",
+          "unknown": "Ezezaguna"
+        }
+      },
+      "ev_plug": {
+        "name": "Konektorea",
+        "state": {
+          "connected": "Konektatuta",
+          "disconnected": "Deskonektatuta"
+        }
+      },
+      "ev_charging_power": {
+        "name": "Karga-potentzia"
+      },
+      "ev_session_energy": {
+        "name": "Saioko energia"
+      },
+      "ev_session_pv_energy": {
+        "name": "Saioko PV energia"
+      },
+      "ev_session_grid_energy": {
+        "name": "Saioko sareko energia"
+      },
+      "ev_session_average_power": {
+        "name": "Saioko batez besteko potentzia"
+      },
+      "ev_session_max_power": {
+        "name": "Saioko potentzia maximoa"
+      },
+      "ev_session_duration": {
+        "name": "Saioaren iraupena"
+      },
+      "ev_session_range_added": {
+        "name": "Saioan gehitutako autonomia"
+      }
+    },
+    "select": {
+      "ev_charge_mode": {
+        "name": "Karga-modua",
+        "state": {
+          "fast": "Azkarra",
+          "pv": "PV",
+          "pv_battery": "PV + bateria"
+        }
+      }
+    },
+    "switch": {
+      "ev_start_charging": {
+        "name": "Hasi kargatzen"
+      },
+      "ev_plug_and_charge": {
+        "name": "Konektatu eta kargatu"
+      },
+      "ev_min_charging_power": {
+        "name": "Gutxieneko karga-potentzia"
+      },
+      "ev_grid_compliance_limit": {
+        "name": "Sare-arauak betetzeko muga"
+      },
+      "ev_dynamic_load_management": {
+        "name": "Karga-kudeaketa dinamikoa"
+      },
+      "ev_phase_switching": {
+        "name": "Fase bakarraren eta hiru faseren arteko kommutazioa"
+      },
+      "ev_lock_charging_plug": {
+        "name": "Blokeatu karga-konektorea"
+      }
+    },
+    "number": {
+      "ev_output_power_limit": {
+        "name": "Irteerako potentzia-muga"
+      },
+      "ev_max_import_power_limit": {
+        "name": "Inportatutako potentziaren gehieneko muga"
+      },
+      "ev_grid_compliance_limit_value": {
+        "name": "Sare-arauak betetzeko mugaren balioa"
+      },
+      "ev_dynamic_load_import_current_limit": {
+        "name": "Karga dinamikoko inportazio-korrontearen muga"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Eguneratze-tartea",
+        "description": "Kontu honetako {station_count} instalaziok SEMS saio bera partekatzen dute, eta guztiek tarte hau erabiltzen dute. Eguneratze bakoitzak hainbat eskaera egiten ditu instalazio bakoitzeko; beraz, aukeratu tarte luzeagoa instalazio asko dituzten kontuetarako. Gutxienekoa: {min_interval} segundo.",
+        "data": {
+          "scan_interval": "Eguneratze-tartea (segundoak)"
+        }
+      }
+    }
+  }
+}
