@@ -327,51 +327,30 @@ async def test_battery_control_services_send_expected_api_payloads(
     ]
 
 
-GW15K_FUNCTIONS = {
-    "functionMenus": {
-        "children": [
-            {
-                "functions": [
-                    {
-                        "address": "47545",
-                        "id": "1991791786598633478",
-                        "translateKey": "immediate_charge",
-                    },
-                    {
-                        "address": "47545",
-                        "id": "2013217749471444993",
-                        "translateKey": "stop_charging",
-                    },
-                    {
-                        "address": "47546",
-                        "id": "1991791786598633479",
-                        "translateKey": "end_charge_soc",
-                    },
-                    {
-                        "address": "47603",
-                        "id": "1991791786598633480",
-                        "translateKey": "bat_immediate_charge_power",
-                    },
-                ]
-            }
-        ]
-    }
-}
+ISSUE_350 = json.loads(
+    (
+        Path(__file__).resolve().parents[1]
+        / "api_examples"
+        / "immediate_charging_issue_350.json"
+    ).read_text(encoding="utf-8")
+)
+GW15K_FUNCTIONS = {"functionMenus": ISSUE_350["function_menu"]}
 
 
 async def test_state_is_read_with_the_function_ids_of_the_inverter_menu(
     hass: HomeAssistant,
 ) -> None:
     """An inverter whose menu IDs differ from the built-in ones stays available."""
-    expected = {
-        "47545": "2013217749471444993",
-        "47546": "1991791786598633479",
-        "47603": "1991791786598633480",
+    expected = ISSUE_350["function_menu"]["children"][0]["functions"]
+    expected_map = {
+        function["address"]: function["id"]
+        for function in expected
+        if function["translateKey"] != "immediate_charge"
     }
 
     def read_state(serial_number, *args, addr_func_map=None, **kwargs):
         # SEMS answers read_fail (no data) for IDs it doesn't know for this model.
-        if addr_func_map == expected:
+        if addr_func_map == expected_map:
             return STATES
         return {"sn": serial_number, "data": None}
 
