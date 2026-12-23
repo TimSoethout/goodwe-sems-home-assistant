@@ -494,3 +494,124 @@ class TestCounterCarryOver:
             datetime(2026, 11, 21, 8), {"eday": 0.1}, first.cache_payload
         )
         assert second.published["etotal"] == 100.0
+
+
+class TestFailedRefreshFallback:
+    """A fully failed refresh may reuse cached counters only in their own period."""
+
+    _VALUES = {
+        "telecounting_today": {
+            "proPvStatsToday": 9.0,
+            "proCharStatsToday": 3.0,
+            "proDischarStatsToday": 2.0,
+            "proPurchaseStatsToday": 4.0,
+        },
+        "telecounting_lifetime": {
+            "proPvStatsTotal": 100.0,
+            "proPurchaseStatsTotal": 50.0,
+        },
+        "telecounting_week": {"proPvStatsWeek": 10.0, "proPurchaseStatsWeek": 11.0},
+        "telecounting_month": {
+            "proPvStatsMonth": 20.0,
+            "proPurchaseStatsMonth": 21.0,
+        },
+        "telecounting_year": {"proPvStatsYear": 30.0, "proPurchaseStatsYear": 31.0},
+    }
+
+    def _poll_then_fail(
+        self,
+        read_at: datetime,
+        failed_at: datetime,
+        failure: Exception | None,
+        device_type: str = "INVERTER",
+    ) -> dict:
+        """Fill the counter cache at read_at, then fail every group at failed_at."""
+        api = SemsApi(Mock(), "test_user", "test_password")
+
+        def respond(url_part: str, *args: object, **kwargs: object) -> list[dict]:
+            group = url_part.split("&groups=")[-1]
+            return [
+                {
+                    "code": group,
+                    "factors": [
+                        {"code": code, "data": str(value)}
+                        for code, value in self._VALUES[group].items()
+                    ],
+                }
+            ]
+
+        with (
+            patch.object(api, "_make_api_call", side_effect=respond),
+            patch("custom_components.sems.sems_api.time.monotonic") as monotonic,
+            patch(
+                "custom_components.sems.sems_api.dt_util.now", return_value=read_at
+            ) as now,
+        ):
+            # Slow groups are fetched one per poll, so three polls fill the cache.
+            for poll in range(3):
+                monotonic.return_value = 1000.0 + poll * 60
+                api.getWebInverterTelecounting(
+                    "station", "SN1", device_type=device_type
+                )
+
+            now.return_value = failed_at
+            with patch.object(
+                api,
+                "_fetch_web_telecounting_groups",
+                side_effect=failure,
+                return_value=None,
+            ):
+                return api.getWebInverterTelecounting(
+                    "station", "SN1", device_type=device_type
+                )
+
+    @pytest.mark.parametrize(
+        "failure", [OutOfRetries("A0400"), SemsRateLimitedError("limited"), None]
+    )
+    def test_day_counters_are_dropped_on_a_new_day(
+        self, failure: Exception | None
+    ) -> None:
+        """Every failure path drops yesterday's values and keeps current periods."""
+        # Friday to Saturday: same ISO week, month and year.
+        assert self._poll_then_fail(
+            datetime(2026, 11, 20, 12), datetime(2026, 11, 21, 8), failure
+        ) == {
+            "eweek": 10.0,
+            "thismonthetotle": 20.0,
+            "eyear": 30.0,
+            "etotal": 100.0,
+        }
+
+    def test_all_counters_are_kept_within_the_same_period(self) -> None:
+        """A failed refresh later the same day still returns every counter."""
+        assert self._poll_then_fail(
+            datetime(2026, 11, 20, 12),
+            datetime(2026, 11, 20, 12, 5),
+            OutOfRetries("A0400"),
+        ) == {
+            "eday": 9.0,
+            "eChargeDay": 3.0,
+            "eDischargeDay": 2.0,
+            "eweek": 10.0,
+            "thismonthetotle": 20.0,
+            "eyear": 30.0,
+            "etotal": 100.0,
+        }
+
+    def test_only_lifetime_counters_survive_a_new_week_month_and_year(self) -> None:
+        """Old week, month and year values are not published as the new ones."""
+        assert self._poll_then_fail(
+            datetime(2026, 12, 31, 12),
+            datetime(2027, 1, 4, 8),
+            OutOfRetries("A0400"),
+        ) == {"etotal": 100.0}
+
+    def test_smart_meter_period_counters_are_dropped_after_rollover(self) -> None:
+        """Smart-meter import counters follow the same period rules."""
+        counters = self._poll_then_fail(
+            datetime(2026, 12, 31, 12),
+            datetime(2027, 1, 4, 8),
+            OutOfRetries("A0400"),
+            device_type="SMART_METER",
+        )
+        assert counters == {"etotal": 100.0, "proPurchaseStatsTotal": 50.0}

@@ -304,6 +304,36 @@ _LIFETIME_COUNTER_KEYS = (
 _SMART_METER_DROP_ACCEPT_POLLS = 3
 
 
+def _current_counter_periods(now: datetime) -> dict[str, str]:
+    """Return the current day, week, month or year of every period counter.
+
+    Lifetime counters have no period and are not included.
+    """
+    iso = now.isocalendar()
+    day = now.date().isoformat()
+    week = f"{iso.year}-W{iso.week}"
+    month = f"{now.year}-{now.month}"
+    year = str(now.year)
+    periods = {
+        "eday": day,
+        "eweek": week,
+        "thismonthetotle": month,
+        "eyear": year,
+        "eChargeDay": day,
+        "eDischargeDay": day,
+    }
+    for prefix in _SMART_METER_COUNTER_PREFIXES:
+        periods.update(
+            {
+                f"{prefix}Today": day,
+                f"{prefix}Week": week,
+                f"{prefix}Month": month,
+                f"{prefix}Year": year,
+            }
+        )
+    return periods
+
+
 @dataclass(frozen=True, slots=True)
 class _CounterReconciliationResult:
     """Published counters and optional cache state after reconciliation."""
@@ -353,26 +383,9 @@ class _CounterStateReconciler:
                 return _CounterReconciliationResult(retained, None)
             return _CounterReconciliationResult({}, None)
 
+        current_periods = _current_counter_periods(now)
         counter_periods = {
-            "eday": now.date().isoformat(),
-            "eweek": f"{now.isocalendar().year}-W{now.isocalendar().week}",
-            "thismonthetotle": f"{now.year}-{now.month}",
-            "eyear": str(now.year),
-            "eChargeDay": now.date().isoformat(),
-            "eDischargeDay": now.date().isoformat(),
-        }
-        for prefix in _SMART_METER_COUNTER_PREFIXES:
-            counter_periods.update(
-                {
-                    f"{prefix}Today": counter_periods["eday"],
-                    f"{prefix}Week": counter_periods["eweek"],
-                    f"{prefix}Month": counter_periods["thismonthetotle"],
-                    f"{prefix}Year": counter_periods["eyear"],
-                }
-            )
-        current_periods = counter_periods
-        counter_periods = {
-            key: period for key, period in counter_periods.items() if key in counters
+            key: period for key, period in current_periods.items() if key in counters
         }
 
         previous_drops = previous.get("_drops", {})
@@ -1604,15 +1617,29 @@ class SemsApi:
         cache_key: str,
         device_type: str,
     ) -> dict[str, Any] | None:
-        """Return normalized public counters from cache for a failed refresh."""
+        """Return normalized public counters from cache for a failed refresh.
+
+        Period counters are only returned while the period they were read in is
+        still current; lifetime counters are always returned.
+        """
         cached = self._get_web_cache_entry(cache_key)
         if not cached or not isinstance(cached[1], dict):
             return None
+        now = dt_util.now()
+        current_periods = _current_counter_periods(now)
+        cached_periods = cached[1].get("_periods", {})
+        if not isinstance(cached_periods, dict):
+            cached_periods = {}
         public = {
-            key: value for key, value in cached[1].items() if not key.startswith("_")
+            key: value
+            for key, value in cached[1].items()
+            if not key.startswith("_")
+            and (
+                key not in current_periods
+                or cached_periods.get(key) == current_periods[key]
+            )
         }
         if device_type == "SMART_METER":
-            now = dt_util.now()
             fallback_hold = (now.hour == 23 and now.minute >= 58) or (
                 now.hour == 0 and now.minute <= 20
             )
