@@ -67,6 +67,20 @@ def test_devcontainer_uses_home_assistant_marketplace() -> None:
     assert "ha-mcp.git" not in setup_script
 
 
+def test_test_dependencies_install_home_assistant_bluetooth_extra() -> None:
+    requirements = (REPO_ROOT / "requirements.test.txt").read_text(encoding="utf-8")
+    workflow = (REPO_ROOT / ".github" / "workflows" / "tests.yml").read_text(
+        encoding="utf-8"
+    )
+    devcontainer = (REPO_ROOT / ".devcontainer" / "devcontainer.json").read_text(
+        encoding="utf-8"
+    )
+
+    assert "pytest-homeassistant[bluetooth]" in requirements
+    assert "pytest-homeassistant[bluetooth]==$version" in workflow
+    assert "pytest-homeassistant[bluetooth]==$version" in devcontainer
+
+
 def test_devcontainer_syncs_go2rtc_binary_with_home_assistant() -> None:
     setup_script = (REPO_ROOT / ".devcontainer" / "setup.sh").read_text(
         encoding="utf-8"
