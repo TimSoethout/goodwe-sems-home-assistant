@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -23,6 +24,11 @@ from homeassistant.helpers.entity_platform import async_get_platforms
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.sems.const import CONF_STATION_ID, DOMAIN
+from custom_components.sems.models import BatteryFunction, BatteryRecord
+from custom_components.sems.normalization import (
+    immediate_charging_candidates,
+    normalize_immediate_charging_response,
+)
 from custom_components.sems.sems_api import (
     OutOfRetries,
     SemsAuthError,
@@ -75,7 +81,7 @@ FUNCTIONS = {
     }
 }
 
-STATES = {"sn": INVERTER_SERIAL, "data": {"47545": 1, "47546": 75, "47603": 65}}
+STATES = {"47545": 1, "47546": 75, "47603": 65}
 
 
 async def _setup_entry(
@@ -84,6 +90,7 @@ async def _setup_entry(
     cabinets: list[Any] = CABINETS,
     functions: dict = FUNCTIONS,
     get_data: dict = MOCK_GET_DATA_RESULT_MINIMAL,
+    states: dict | None = None,
 ) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -111,7 +118,7 @@ async def _setup_entry(
         ),
         patch(
             "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
-            return_value=STATES,
+            **(states or {"return_value": STATES}),
         ),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -320,6 +327,49 @@ async def test_battery_control_services_send_expected_api_payloads(
     ]
 
 
+ISSUE_350 = json.loads(
+    (
+        Path(__file__).resolve().parents[1]
+        / "api_examples"
+        / "immediate_charging_issue_350.json"
+    ).read_text(encoding="utf-8")
+)
+GW15K_FUNCTIONS = {"functionMenus": ISSUE_350["function_menu"]}
+
+
+async def test_state_is_read_with_the_function_ids_of_the_inverter_menu(
+    hass: HomeAssistant,
+) -> None:
+    """An inverter whose menu IDs differ from the built-in ones stays available."""
+    expected = ISSUE_350["function_menu"]["children"][0]["functions"]
+    expected_map = {
+        function["address"]: function["id"]
+        for function in expected
+        if function["translateKey"] != "immediate_charge"
+    }
+
+    def read_state(serial_number, *args, addr_func_map=None, **kwargs):
+        # SEMS answers read_fail (no data) for IDs it doesn't know for this model.
+        if addr_func_map == expected_map:
+            return STATES
+        return {"sn": serial_number, "data": None}
+
+    await _setup_entry(
+        hass, functions=GW15K_FUNCTIONS, states={"side_effect": read_state}
+    )
+
+    assert (
+        hass.states.get(
+            _entity_id(hass, Platform.SWITCH, "battery_immediate_charging")
+        ).state
+        == "on"
+    )
+    assert (
+        hass.states.get(_entity_id(hass, Platform.NUMBER, "end_charge_soc")).state
+        == "75.0"
+    )
+
+
 async def _refresh_with_states(hass: HomeAssistant, entry: MockConfigEntry, **states):
     """Refresh the coordinator with the given immediate-charging state patch."""
     with (
@@ -349,10 +399,21 @@ async def _refresh_with_states(hass: HomeAssistant, entry: MockConfigEntry, **st
     [
         {"return_value": None},
         {"return_value": {"sn": INVERTER_SERIAL, "data": None}},
+        {"return_value": {"code": "read_fail", "data": None}},
+        {"return_value": {"code": "read_fail"}},
+        {"return_value": {}},
         {"side_effect": OutOfRetries("state request failed")},
         {"side_effect": SemsRateLimitedError(retry_after=60)},
     ],
-    ids=["no-result", "no-data", "out-of-retries", "rate-limited"],
+    ids=[
+        "no-result",
+        "no-data",
+        "read-fail-null",
+        "read-fail-direct",
+        "empty-direct",
+        "out-of-retries",
+        "rate-limited",
+    ],
 )
 async def test_failed_state_read_marks_entities_unavailable(
     hass: HomeAssistant, states: dict
@@ -702,3 +763,407 @@ async def test_battery_number_rejected_credentials_start_reauth(
         await hass.async_block_till_done()
 
     assert len(_reauth_flows(hass, entry)) == 1
+
+
+async def test_enveloped_state_dictionary_is_read(hass: HomeAssistant) -> None:
+    """A {"data": {...}} envelope is accepted as well as the direct dictionary."""
+    await _setup_entry(
+        hass,
+        states={
+            "return_value": {
+                "sn": INVERTER_SERIAL,
+                "data": {"47545": 1, "47546": 75, "47603": 65},
+            }
+        },
+    )
+
+    assert (
+        hass.states.get(
+            _entity_id(hass, Platform.SWITCH, "battery_immediate_charging")
+        ).state
+        == "on"
+    )
+    assert (
+        hass.states.get(_entity_id(hass, Platform.NUMBER, "end_charge_soc")).state
+        == "75.0"
+    )
+    assert (
+        hass.states.get(
+            _entity_id(hass, Platform.NUMBER, "bat_immediate_charge_power")
+        ).state
+        == "65.0"
+    )
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        ({"47545": 1}, {"47545": 1}),
+        ({"sn": "x", "data": {"47545": 1}}, {"47545": 1}),
+        ({"sn": "x", "data": None}, None),
+        ({"code": "read_fail", "data": None}, None),
+        ({"code": "read_fail", "data": {"47545": 1}}, None),
+        ({"code": "read_fail"}, None),
+        ({"data": {}}, None),
+        ({}, None),
+        (None, None),
+        ([], None),
+    ],
+)
+def test_normalize_immediate_charging_response(result, expected) -> None:
+    """Both response shapes yield a state; failed reads yield none."""
+    assert normalize_immediate_charging_response(result) == expected
+
+
+def test_captured_device_function_response_normalizes_inner_state() -> None:
+    """A sanitized successful state read keeps the inner address-to-value state."""
+    fixture_path = (
+        Path(__file__).resolve().parents[1]
+        / "api_examples"
+        / "device_function_parameters.json"
+    )
+    capture = json.loads(fixture_path.read_text(encoding="utf-8"))["captures"][0]
+
+    assert normalize_immediate_charging_response(capture["response"]["data"]) == {
+        "80017": 0
+    }
+
+
+def _function(address, function_id) -> BatteryFunction:
+    return BatteryFunction(address=address, id=function_id)
+
+
+def _record(**functions: BatteryFunction) -> BatteryRecord:
+    return BatteryRecord(name="BAT", functions=functions)
+
+
+def test_candidates_are_deduplicated_across_cabinets() -> None:
+    """Cabinets listing the same functions produce each read once."""
+    same = {
+        "stop_charging": _function("47545", "a"),
+        "end_charge_soc": _function("47546", "b"),
+        "bat_immediate_charge_power": _function("47603", "c"),
+    }
+    candidates = immediate_charging_candidates(
+        {"1": _record(**same), "2": _record(**same)}
+    )
+
+    assert candidates == [
+        (("47545", "47546", "47603"), {"47545": "a", "47546": "b", "47603": "c"})
+    ]
+
+
+def test_stop_candidates_come_before_immediate_charge_candidates() -> None:
+    """The stop-control read is tried first, then the immediate-charge one."""
+    record = _record(
+        immediate_charge=_function("47500", "i"),
+        stop_charging=_function("47545", "s"),
+        end_charge_soc=_function("47546", "b"),
+        bat_immediate_charge_power=_function("47603", "c"),
+    )
+
+    candidates = immediate_charging_candidates({"1": record})
+
+    assert [addresses[0] for addresses, _ in candidates] == ["47545", "47500"]
+
+
+@pytest.mark.parametrize(
+    "functions",
+    [
+        {},
+        {"stop_charging": _function("47545", "s")},
+        {
+            "stop_charging": _function("47545", None),
+            "end_charge_soc": _function("47546", "b"),
+            "bat_immediate_charge_power": _function("47603", "c"),
+        },
+        {
+            "stop_charging": _function(47545, "s"),
+            "end_charge_soc": _function("47546", "b"),
+            "bat_immediate_charge_power": _function("47603", "c"),
+        },
+    ],
+    ids=["empty", "incomplete", "missing-id", "non-string-address"],
+)
+def test_malformed_menu_yields_no_candidates(functions) -> None:
+    """Incomplete or malformed menu functions never build a read."""
+    assert immediate_charging_candidates({"1": _record(**functions)}) == []
+
+
+def _menu_batteries() -> dict[str, dict[str, BatteryRecord]]:
+    return {
+        INVERTER_SERIAL: {
+            "1": _record(
+                immediate_charge=_function("47500", "i"),
+                stop_charging=_function("47545", "s"),
+                end_charge_soc=_function("47546", "b"),
+                bat_immediate_charge_power=_function("47603", "c"),
+            )
+        }
+    }
+
+
+async def test_state_comes_from_the_candidate_that_returned_data(
+    hass: HomeAssistant,
+) -> None:
+    """Stop-control is tried first; the successful read supplies every value."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+    calls: list[dict[str, str] | None] = []
+
+    def read_state(serial_number, *args, addr_func_map=None, **kwargs):
+        calls.append(addr_func_map)
+        if addr_func_map is not None and "47500" in addr_func_map:
+            return {"47500": 1, "47546": 40, "47603": 30}
+        return None
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        side_effect=read_state,
+    ):
+        result = await coordinator._async_get_immediate_charging(_menu_batteries())
+
+    assert [sorted(call) for call in calls] == [
+        ["47545", "47546", "47603"],
+        ["47500", "47546", "47603"],
+    ]
+    state = result[INVERTER_SERIAL]
+    assert (state.enabled, state.end_charge_soc, state.charging_power) == (
+        True,
+        40,
+        30,
+    )
+
+
+async def test_successful_stop_candidate_ends_the_search(hass: HomeAssistant) -> None:
+    """No further read is made once a candidate returned state."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        return_value={"47545": 0, "47546": 55, "47603": 20},
+    ) as read_state:
+        result = await coordinator._async_get_immediate_charging(_menu_batteries())
+
+    read_state.assert_called_once()
+    state = result[INVERTER_SERIAL]
+    assert (state.enabled, state.end_charge_soc, state.charging_power) == (
+        False,
+        55,
+        20,
+    )
+
+
+async def test_partial_candidate_falls_through_to_the_next_read(
+    hass: HomeAssistant,
+) -> None:
+    """A partial state never fills missing values with zero."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+
+    def read_state(serial_number, *args, addr_func_map=None, **kwargs):
+        if addr_func_map is not None and "47545" in addr_func_map:
+            return {"47545": 1}
+        return {"47500": 1, "47546": 40, "47603": 30}
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        side_effect=read_state,
+    ) as read_state_mock:
+        result = await coordinator._async_get_immediate_charging(_menu_batteries())
+
+    assert read_state_mock.call_count == 2
+    state = result[INVERTER_SERIAL]
+    assert (state.enabled, state.end_charge_soc, state.charging_power) == (
+        True,
+        40,
+        30,
+    )
+
+
+@pytest.mark.parametrize(
+    ("invalid_index", "invalid_value"),
+    [
+        (0, None),
+        (1, None),
+        (2, None),
+        (0, 2),
+        (0, "not-a-number"),
+        (1, "NaN"),
+        (2, "inf"),
+        (0, True),
+        (1, float("nan")),
+        (2, float("-inf")),
+        (2, {}),
+    ],
+    ids=[
+        "enabled-null",
+        "soc-null",
+        "power-null",
+        "enabled-out-of-range",
+        "enabled-not-numeric",
+        "soc-nan",
+        "power-infinity",
+        "enabled-boolean",
+        "soc-numeric-nan",
+        "power-numeric-infinity",
+        "power-object",
+    ],
+)
+async def test_invalid_candidate_values_fall_through_to_legacy_read(
+    hass: HomeAssistant, invalid_index: int, invalid_value: Any
+) -> None:
+    """Invalid model-specific state must not become a false or zero state."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+
+    def read_state(serial_number, *args, addr_func_map=None, **kwargs):
+        if addr_func_map is None:
+            return {"47545": 1, "47546": 70, "47603": 20}
+        addresses = list(addr_func_map)
+        state = dict(zip(addresses, (1, 75, 65), strict=True))
+        state[addresses[invalid_index]] = invalid_value
+        return state
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        side_effect=read_state,
+    ) as read_state_mock:
+        result = await coordinator._async_get_immediate_charging(_menu_batteries())
+
+    assert read_state_mock.call_count == 3
+    state = result[INVERTER_SERIAL]
+    assert (state.enabled, state.end_charge_soc, state.charging_power) == (
+        True,
+        70,
+        20,
+    )
+
+
+async def test_all_null_candidate_values_leave_state_unavailable(
+    hass: HomeAssistant,
+) -> None:
+    """Null values from every candidate must not publish disabled controls."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        return_value={
+            "47500": None,
+            "47545": None,
+            "47546": 75,
+            "47603": 65,
+        },
+    ) as read_state:
+        result = await coordinator._async_get_immediate_charging(_menu_batteries())
+
+    assert read_state.call_count == 3
+    assert result == {}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OutOfRetries("state request exhausted"),
+        SemsPermissionError("state request", "denied"),
+        SemsRateLimitedError(retry_after=60),
+    ],
+)
+async def test_request_error_ends_candidate_search(
+    hass: HomeAssistant, error: Exception
+) -> None:
+    """An authorization or transport failure does not trigger fallback reads."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        side_effect=error,
+    ) as read_state:
+        result = await coordinator._async_get_immediate_charging(_menu_batteries())
+
+    read_state.assert_called_once()
+    assert result == {}
+
+
+async def test_malformed_menu_falls_back_to_the_built_in_read(
+    hass: HomeAssistant,
+) -> None:
+    """Without a complete menu the built-in IDs and addresses are used."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+    batteries = {
+        INVERTER_SERIAL: {
+            "1": _record(
+                stop_charging=_function("47545", None),
+                end_charge_soc=_function("47546", "b"),
+            )
+        }
+    }
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        return_value={"47545": 1, "47546": 80, "47603": 10},
+    ) as read_state:
+        result = await coordinator._async_get_immediate_charging(batteries)
+
+    read_state.assert_called_once_with(INVERTER_SERIAL, addr_func_map=None)
+    state = result[INVERTER_SERIAL]
+    assert (state.enabled, state.end_charge_soc, state.charging_power) == (
+        True,
+        80,
+        10,
+    )
+
+
+async def test_state_without_candidate_addresses_is_skipped(
+    hass: HomeAssistant,
+) -> None:
+    """A non-empty state with none of the candidate addresses is not accepted."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+    batteries = {
+        INVERTER_SERIAL: {
+            "1": _record(
+                stop_charging=_function("47500", "s"),
+                end_charge_soc=_function("47546", "b"),
+                bat_immediate_charge_power=_function("47603", "c"),
+            )
+        }
+    }
+    responses = [
+        {"unrelated": 1},
+        {"47545": 1, "47546": 70, "47603": 20},
+    ]
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        side_effect=responses,
+    ) as read_state:
+        result = await coordinator._async_get_immediate_charging(batteries)
+
+    assert read_state.call_count == 2
+    state = result[INVERTER_SERIAL]
+    assert (state.enabled, state.end_charge_soc, state.charging_power) == (
+        True,
+        70,
+        20,
+    )
+
+
+async def test_state_without_any_known_address_is_unavailable(
+    hass: HomeAssistant,
+) -> None:
+    """When every candidate returns foreign state the inverter is left out."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        return_value={"unrelated": 1},
+    ):
+        result = await coordinator._async_get_immediate_charging(_menu_batteries())
+
+    assert result == {}

@@ -1,0 +1,60 @@
+{
+  "provenance": "issue_report",
+  "source": "https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/350",
+  "description": "Sanitized function-menu values and reproduction details reported for a GW15K-ET-20 with a Lynx Home D battery. This is issue-report evidence, not a raw API response capture.",
+  "endpoint": "POST /web/sems/sems-remote/api/v1/address/remote/get-cache-device-function-parameters",
+  "device": {
+    "inverter": "GW15K-ET-20",
+    "battery": "Lynx Home D"
+  },
+  "hard_coded_request": {
+    "addresses": [
+      "47545",
+      "47545",
+      "47546",
+      "47603"
+    ],
+    "addrFuncMap": {
+      "47545": "2013217017330515970",
+      "47546": "1991791639537946635",
+      "47603": "1991791639537946636"
+    }
+  },
+  "reported_outcome": {
+    "code": "read_fail",
+    "integration_result": "Immediate-charging switch and number entities remain unavailable"
+  },
+  "function_menu": {
+    "children": [
+      {
+        "functions": [
+          {
+            "translateKey": "immediate_charge",
+            "address": "47545",
+            "id": "1991791786598633478"
+          },
+          {
+            "translateKey": "stop_charging",
+            "address": "47545",
+            "id": "2013217749471444993"
+          },
+          {
+            "translateKey": "end_charge_soc",
+            "address": "47546",
+            "id": "1991791786598633479"
+          },
+          {
+            "translateKey": "bat_immediate_charge_power",
+            "address": "47603",
+            "id": "1991791786598633480"
+          }
+        ]
+      }
+    ]
+  },
+  "caveats": [
+    "The exact raw read_fail response body was not attached to the issue.",
+    "The issue reports successful entity behavior after using the menu IDs, but it does not provide a raw successful 475xx response body.",
+    "Use this file to preserve model-specific IDs and the reproduction scenario, not as the contract for the raw response envelope."
+  ]
+}
