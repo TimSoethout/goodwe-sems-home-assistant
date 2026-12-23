@@ -66,7 +66,7 @@ jobs:
       run: |
         version="$(python3 scripts/homeassistant_version.py)"
         uv pip install --system -r requirements.test.txt \
-          "homeassistant==$version" "pytest-homeassistant==$version"
+          "homeassistant==$version" "pytest-homeassistant[bluetooth]==$version"
 
     - name: Run tests with coverage
       run: |
