@@ -2473,6 +2473,51 @@ class TestSemsApi:
 
         assert result["pv"] == 1200
 
+    def test_normalize_web_homekit_data_keeps_zero_pv_during_battery_discharge(self):
+        """AC output at night is not PV generation on a GoodWe hybrid."""
+        result = SemsApi._normalize_web_homekit_data(
+            {
+                "isGoodweInverter": True,
+                "pSystem": 0,
+                "pAc": 1.19288,
+                "pBat": 1.19288,
+                "pGrid": -0.008,
+                "pConsum": 1.20088,
+            }
+        )
+
+        assert result["pv"] == 0
+        assert result["battery"] == pytest.approx(1192.88)
+        assert result["batteryStatus"] == -1
+        assert result["grid"] == pytest.approx(-8)
+        assert result["load"] == pytest.approx(1200.88)
+
+    @pytest.mark.parametrize(
+        ("flow", "expected_pv"),
+        [
+            (
+                {"isGoodweInverter": True, "pSystem": 0, "pThird": 0, "pAc": 1.2},
+                0,
+            ),
+            ({"isGoodweInverter": True, "pSystem": "0", "pAc": 1.2}, 0),
+            ({"isGoodweInverter": True, "pSystem": 2.4, "pAc": 1.2}, 2400),
+            (
+                {"isGoodweInverter": True, "pSystem": 0, "pThird": 2.0, "pAc": 1.2},
+                2000,
+            ),
+            ({"isGoodweInverter": True, "pAc": 1.2}, 1200),
+            ({"isGoodweInverter": True, "pSystem": None, "pAc": 1.2}, 1200),
+            ({"pSystem": 0, "pAc": 1.2}, 1200),
+            ({"isGoodweInverter": False, "pSystem": 0, "pAc": 1.2}, 1200),
+        ],
+    )
+    def test_normalize_web_homekit_data_preserves_pv_source_fallbacks(
+        self, flow, expected_pv
+    ):
+        result = SemsApi._normalize_web_homekit_data(flow)
+
+        assert result["pv"] == expected_pv
+
     def test_normalize_web_homekit_data_skips_null_and_invalid_values(self):
         """Test null or non-numeric flow values are skipped, not raised."""
         result = SemsApi._normalize_web_homekit_data(
