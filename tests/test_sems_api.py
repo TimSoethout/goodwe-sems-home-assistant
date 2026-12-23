@@ -3716,6 +3716,30 @@ class TestSemsApi:
         }
 
     @patch.object(SemsApi, "_make_api_call")
+    def test_get_battery_immediate_charging_states_accepts_captured_success(
+        self, mock_api_call
+    ):
+        """A sanitized device-function state response supplies the inner state."""
+        fixture_path = (
+            Path(__file__).resolve().parents[1]
+            / "api_examples"
+            / "device_function_parameters.json"
+        )
+        capture = json.loads(fixture_path.read_text(encoding="utf-8"))["captures"][0]
+        mock_api_call.return_value = capture["response"]["data"]
+
+        result = self.api.getBatteryImmediateChargingStates(
+            "<device_sn>",
+            addr_func_map=capture["request"]["addrFuncMap"],
+        )
+
+        assert result == capture["response"]["data"]
+        body = json.loads(mock_api_call.call_args.kwargs["data"])
+        assert body["sn"] == "<device_sn>"
+        assert body["addrFuncMap"] == capture["request"]["addrFuncMap"]
+        assert body["addresses"] == ["80017", "80017"]
+
+    @patch.object(SemsApi, "_make_api_call")
     def test_get_battery_immediate_charging_states(self, mock_api_call):
         """Test getBatteryImmediateChargingStates method."""
         expected_data = {"47545": 0, "47546": 100, "47603": 100}

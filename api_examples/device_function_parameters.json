@@ -1,0 +1,91 @@
+{
+  "endpoint": {
+    "method": "POST",
+    "path": "/web/sems/sems-remote/api/v1/address/remote/get-cache-device-function-parameters",
+    "token": "SEMS+ Web token and X-Signature",
+    "source": "Sanitized SEMS+ Web HAR capture from 2026-12-23"
+  },
+  "captures": [
+    {
+      "context": "single device function state",
+      "request": {
+        "sn": "<device_sn>",
+        "addresses": [
+          "80017"
+        ],
+        "addrFuncMap": {
+          "80017": "2043643517552594945"
+        }
+      },
+      "response": {
+        "code": "00000",
+        "description": "success",
+        "data": {
+          "sn": "<device_sn>",
+          "data": {
+            "80017": 0
+          },
+          "resultValues": {
+            "<device_sn>": {
+              "80017": [
+                {
+                  "value": 0
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "context": "three device function states",
+      "request": {
+        "sn": "<device_sn>",
+        "addresses": [
+          "80013",
+          "80012",
+          "80014"
+        ],
+        "addrFuncMap": {
+          "80012": "2043643517577760771",
+          "80013": "2043643517577760769",
+          "80014": "2043643517581955073"
+        }
+      },
+      "response": {
+        "code": "00000",
+        "description": "success",
+        "data": {
+          "sn": "<device_sn>",
+          "data": {
+            "80013": 100,
+            "80012": 0,
+            "80014": 1
+          },
+          "resultValues": {
+            "<device_sn>": {
+              "80013": [
+                {
+                  "value": 100
+                }
+              ],
+              "80012": [
+                {
+                  "value": 0
+                }
+              ],
+              "80014": [
+                {
+                  "value": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "limitations": {
+    "read_fail": "Not present in this HAR; read_fail behavior remains issue_report evidence."
+  }
+}

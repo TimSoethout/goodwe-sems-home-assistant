@@ -290,10 +290,11 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                         redact_value(inverter_sn),
                         type(err).__name__,
                     )
+                    break
                 result_data = normalize_immediate_charging_response(
                     immediate_charging_result
                 )
-                if result_data is not None and any(
+                if result_data is not None and all(
                     address in result_data for address in candidate_addresses
                 ):
                     state_data = result_data

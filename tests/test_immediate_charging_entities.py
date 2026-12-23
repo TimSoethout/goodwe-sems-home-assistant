@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -822,6 +823,7 @@ async def test_enveloped_state_dictionary_is_read(hass: HomeAssistant) -> None:
         ({"sn": "x", "data": {"47545": 1}}, {"47545": 1}),
         ({"sn": "x", "data": None}, None),
         ({"code": "read_fail", "data": None}, None),
+        ({"code": "read_fail", "data": {"47545": 1}}, None),
         ({"code": "read_fail"}, None),
         ({"data": {}}, None),
         ({}, None),
@@ -832,6 +834,20 @@ async def test_enveloped_state_dictionary_is_read(hass: HomeAssistant) -> None:
 def test_normalize_immediate_charging_response(result, expected) -> None:
     """Both response shapes yield a state; failed reads yield none."""
     assert normalize_immediate_charging_response(result) == expected
+
+
+def test_captured_device_function_response_normalizes_inner_state() -> None:
+    """A sanitized successful state read keeps the inner address-to-value state."""
+    fixture_path = (
+        Path(__file__).resolve().parents[1]
+        / "api_examples"
+        / "device_function_parameters.json"
+    )
+    capture = json.loads(fixture_path.read_text(encoding="utf-8"))["captures"][0]
+
+    assert normalize_immediate_charging_response(capture["response"]["data"]) == {
+        "80017": 0
+    }
 
 
 def _function(address, function_id) -> BatteryFunction:
@@ -958,6 +974,58 @@ async def test_successful_stop_candidate_ends_the_search(hass: HomeAssistant) ->
         55,
         20,
     )
+
+
+async def test_partial_candidate_falls_through_to_the_next_read(
+    hass: HomeAssistant,
+) -> None:
+    """A partial state never fills missing values with zero."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+
+    def read_state(serial_number, *args, addr_func_map=None, **kwargs):
+        if addr_func_map is not None and "47545" in addr_func_map:
+            return {"47545": 1}
+        return {"47500": 1, "47546": 40, "47603": 30}
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        side_effect=read_state,
+    ) as read_state_mock:
+        result = await coordinator._async_get_immediate_charging(_menu_batteries())
+
+    assert read_state_mock.call_count == 2
+    state = result[INVERTER_SERIAL]
+    assert (state.enabled, state.end_charge_soc, state.charging_power) == (
+        True,
+        40,
+        30,
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OutOfRetries("state request exhausted"),
+        SemsPermissionError("state request", "denied"),
+        SemsRateLimitedError(retry_after=60),
+    ],
+)
+async def test_request_error_ends_candidate_search(
+    hass: HomeAssistant, error: Exception
+) -> None:
+    """An authorization or transport failure does not trigger fallback reads."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        side_effect=error,
+    ) as read_state:
+        result = await coordinator._async_get_immediate_charging(_menu_batteries())
+
+    read_state.assert_called_once()
+    assert result == {}
 
 
 async def test_malformed_menu_falls_back_to_the_built_in_read(

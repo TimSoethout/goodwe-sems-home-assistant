@@ -329,12 +329,12 @@ def normalize_immediate_charging_response(result: Any) -> dict[str, Any] | None:
     """
     if not isinstance(result, dict):
         return None
+    if result.get("code") == "read_fail":
+        return None
     if "data" in result:
         result = result["data"]
         if not isinstance(result, dict):
             return None
-    elif result.get("code") == "read_fail":
-        return None
     return result or None
 
 
