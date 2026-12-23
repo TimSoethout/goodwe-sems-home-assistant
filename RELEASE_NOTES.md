@@ -2,6 +2,71 @@
 
 ## Unreleased
 
+## 12.0.0-beta.3 - 2026-12-23
+
+## Improve charging controls, counters, and localization
+
+- Read immediate-charging switch, end-charge SoC, and charging-power state
+  with the function IDs advertised by each inverter's battery menu, while
+  retaining the built-in IDs as a fallback.
+- Keep HomeKit PV production at zero at night for GoodWe hybrid inverters
+  when SEMS reports `pSystem` as zero, instead of treating AC output from
+  battery discharge as PV generation.
+- Prevent failed telecounting groups from carrying day, week, month, or year
+  counters into a new period; valid same-period and lifetime values remain
+  available.
+- Add a Basque translation for the integration.
+
+### Compatibility and limitations
+
+- This beta requires HACS prerelease updates to be enabled.
+- No configuration or entity migration is required.
+- Immediate-charging reads use the inverter's menu IDs first and the legacy
+  built-in IDs when model-specific data is unavailable. Invalid, null, or
+  failed state responses leave the affected entities unavailable.
+- The GoodWe HomeKit PV fix preserves existing third-party PV and AC fallbacks.
+  It applies when a GoodWe inverter explicitly reports zero `pSystem`.
+- The immediate-charging fix is covered by diagnostics and regression tests;
+  live validation on the reported GW15K-ET-20 installation was not performed.
+- EV charger counter validation remains separate and is not changed by this
+  beta.
+
+### Related
+
+- [#350](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/350) -
+  model-specific immediate-charging function IDs.
+- [#367](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/367) -
+  immediate-charging state reads and response validation.
+- [#302](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/302) -
+  partial telecounting failures and counter validation.
+- [#351](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/351) -
+  period-aware counter carryover.
+- [#250](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/250) -
+  hybrid-inverter nighttime PV reporting.
+- [#380](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/380) -
+  zero HomeKit PV fallback correction.
+- [#383](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/383) -
+  Basque translation.
+
+### Contributors
+
+- [@dobrovodskyroman-source](https://github.com/dobrovodskyroman-source) -
+  immediate-charging issue report, diagnostics, and installation testing.
+- [@bycorekci](https://github.com/bycorekci) - immediate-charging
+  implementation and regression coverage.
+- [@kieranlee1970](https://github.com/kieranlee1970) - hybrid-inverter issue
+  report and PV-source diagnosis.
+- [@maegras](https://github.com/maegras) - HomeKit PV fix and installation
+  validation.
+- [@lasharor](https://github.com/lasharor) - period-aware counter fix.
+- [@jokinzengotita](https://github.com/jokinzengotita) - Basque translation and
+  language review.
+- [@TimSoethout](https://github.com/TimSoethout) - review, immediate-charging
+  validation, and release preparation.
+- [@Copilot](https://github.com/apps/copilot-swe-agent) - immediate-charging
+  validation and regression coverage.
+- [@claude](https://github.com/claude) - period-counter implementation support.
+
 ## 12.0.0-beta.2 - 2026-12-11
 
 ## Improve account setup and device-registry compatibility
