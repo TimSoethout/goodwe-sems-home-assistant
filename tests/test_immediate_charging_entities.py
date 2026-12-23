@@ -983,6 +983,87 @@ async def test_partial_candidate_falls_through_to_the_next_read(
 
 
 @pytest.mark.parametrize(
+    ("invalid_index", "invalid_value"),
+    [
+        (0, None),
+        (1, None),
+        (2, None),
+        (0, 2),
+        (0, "not-a-number"),
+        (1, "NaN"),
+        (2, "inf"),
+        (0, True),
+        (1, float("nan")),
+        (2, float("-inf")),
+        (2, {}),
+    ],
+    ids=[
+        "enabled-null",
+        "soc-null",
+        "power-null",
+        "enabled-out-of-range",
+        "enabled-not-numeric",
+        "soc-nan",
+        "power-infinity",
+        "enabled-boolean",
+        "soc-numeric-nan",
+        "power-numeric-infinity",
+        "power-object",
+    ],
+)
+async def test_invalid_candidate_values_fall_through_to_legacy_read(
+    hass: HomeAssistant, invalid_index: int, invalid_value: Any
+) -> None:
+    """Invalid model-specific state must not become a false or zero state."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+
+    def read_state(serial_number, *args, addr_func_map=None, **kwargs):
+        if addr_func_map is None:
+            return {"47545": 1, "47546": 70, "47603": 20}
+        addresses = list(addr_func_map)
+        state = dict(zip(addresses, (1, 75, 65), strict=True))
+        state[addresses[invalid_index]] = invalid_value
+        return state
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        side_effect=read_state,
+    ) as read_state_mock:
+        result = await coordinator._async_get_immediate_charging(_menu_batteries())
+
+    assert read_state_mock.call_count == 3
+    state = result[INVERTER_SERIAL]
+    assert (state.enabled, state.end_charge_soc, state.charging_power) == (
+        True,
+        70,
+        20,
+    )
+
+
+async def test_all_null_candidate_values_leave_state_unavailable(
+    hass: HomeAssistant,
+) -> None:
+    """Null values from every candidate must not publish disabled controls."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.coordinator
+
+    with patch(
+        "custom_components.sems.sems_api.SemsApi.getBatteryImmediateChargingStates",
+        return_value={
+            "47500": None,
+            "47545": None,
+            "47546": 75,
+            "47603": 65,
+        },
+    ) as read_state:
+        result = await coordinator._async_get_immediate_charging(_menu_batteries())
+
+    assert read_state.call_count == 3
+    assert result == {}
+
+
+@pytest.mark.parametrize(
     "error",
     [
         OutOfRetries("state request exhausted"),

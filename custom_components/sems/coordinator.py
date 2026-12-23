@@ -21,6 +21,7 @@ from .const import (
     CONF_STATION_ID,
     DOMAIN,
     GOODWE_SPELLING,
+    parse_float,
     redact_for_log,
     redact_value,
     scan_interval_seconds,
@@ -267,8 +268,7 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
 
         immediate_charging: dict[str, ImmediateChargingState] = {}
         for inverter_sn, cabinets in batteries.items():
-            state_data: dict[str, Any] | None = None
-            addresses = DEFAULT_IMMEDIATE_CHARGING_ADDRESSES
+            state: ImmediateChargingState | None = None
             # Try the IDs from the inverter's own function menu first, then the
             # built-in IDs.
             for candidate_addresses, addr_func_map in (
@@ -294,13 +294,32 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                 result_data = normalize_immediate_charging_response(
                     immediate_charging_result
                 )
-                if result_data is not None and all(
+                if result_data is None or not all(
                     address in result_data for address in candidate_addresses
                 ):
-                    state_data = result_data
-                    addresses = candidate_addresses
-                    break
-            if state_data is None:
+                    continue
+                enabled_address, soc_address, power_address = candidate_addresses
+                enabled_raw = result_data[enabled_address]
+                soc_raw = result_data[soc_address]
+                power_raw = result_data[power_address]
+                enabled_value = parse_float(enabled_raw)
+                if (
+                    any(
+                        isinstance(value, bool)
+                        for value in (enabled_raw, soc_raw, power_raw)
+                    )
+                    or enabled_value not in (0.0, 1.0)
+                    or parse_float(soc_raw) is None
+                    or parse_float(power_raw) is None
+                ):
+                    continue
+                state = ImmediateChargingState(
+                    enabled=bool(enabled_value),
+                    end_charge_soc=soc_raw,
+                    charging_power=power_raw,
+                )
+                break
+            if state is None:
                 # Leave the inverter out so its entities become unavailable
                 # instead of reporting a disabled function.
                 _LOGGER.debug(
@@ -308,12 +327,7 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                     redact_value(inverter_sn),
                 )
                 continue
-            enabled_address, soc_address, power_address = addresses
-            immediate_charging[inverter_sn] = ImmediateChargingState(
-                enabled=bool(state_data.get(enabled_address, 0)),
-                end_charge_soc=state_data.get(soc_address, 0),
-                charging_power=state_data.get(power_address, 0),
-            )
+            immediate_charging[inverter_sn] = state
 
         return immediate_charging
 
