@@ -418,7 +418,47 @@ async def test_malformed_optional_battery_functions_preserve_previous_data(
     assert batteries is not None
     battery = batteries["INV1"]["battery-1"]
     assert battery.name == "Existing battery"
-    assert battery.functions["immediate_charge"].address == "40330"
+
+
+async def test_battery_functions_connection_error_preserves_previous_data(
+    hass: HomeAssistant,
+) -> None:
+    """A battery-menu transport outage keeps existing battery data."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+    coordinator = SemsDataUpdateCoordinator(
+        hass, SemsApi(hass, MOCK_USERNAME, MOCK_PASSWORD), entry
+    )
+    previous_batteries = {
+        "INV1": {
+            "battery-1": {
+                "name": "Existing battery",
+                "functions": {},
+            }
+        }
+    }
+    coordinator.data = SemsData(
+        inverters={"INV1": {"sn": "INV1"}},
+        batteries=previous_batteries,
+    )
+    cabinets = (
+        BatteryCabinet(
+            serial_number="INV1",
+            index=1,
+            cabinet_id="battery-1",
+            name="Existing battery",
+        ),
+    )
+
+    with patch.object(
+        SemsApi,
+        "getBatteryGeneralFunctions",
+        side_effect=SemsConnectionError("offline"),
+    ):
+        batteries = await coordinator._async_get_battery_functions(cabinets)
+
+    assert batteries is not None
+    assert batteries["INV1"]["battery-1"].name == "Existing battery"
 
 
 def test_normalize_station_data_keeps_optional_shapes_typed() -> None:

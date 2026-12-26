@@ -256,6 +256,13 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                     type(err).__name__,
                 )
                 return self.data.batteries if self.data is not None else None
+            except SemsConnectionError as err:
+                _LOGGER.debug(
+                    "Battery functions request transport failed for %s (%s)",
+                    redact_value(cabinet.serial_number),
+                    type(err).__name__,
+                )
+                return self.data.batteries if self.data is not None else None
             except SemsRateLimitedError as err:
                 _LOGGER.debug(
                     "Battery functions request rate limited for %s (%s)",

@@ -2635,6 +2635,7 @@ class SemsApi:
                         renewToken,
                         maxTokenRetries,
                         f"getWebEvCharger {name} API call",
+                        raise_http_transport_errors=True,
                     )
                 else:
                     result = self._make_api_call(
@@ -2646,6 +2647,7 @@ class SemsApi:
                         operation_name=f"getWebEvCharger {name} API call",
                         is_web=True,
                         token_type=endpoint.token_type,
+                        raise_http_transport_errors=True,
                     )
             except (
                 OutOfRetries,
@@ -2694,6 +2696,7 @@ class SemsApi:
                     operation_name=operation_name,
                     is_web=True,
                     token_type="web",
+                    raise_http_transport_errors=True,
                 )
             except (
                 OutOfRetries,
@@ -2735,6 +2738,7 @@ class SemsApi:
                     operation_name="getWebEvChargerDetail API call",
                     is_web=True,
                     token_type="web",
+                    raise_http_transport_errors=True,
                 )
             except (
                 OutOfRetries,
@@ -3127,6 +3131,7 @@ class SemsApi:
         renewToken: bool,
         maxTokenRetries: int,
         operation_name: str,
+        raise_http_transport_errors: bool = False,
     ) -> list[dict[str, Any]] | None:
         """Fetch SEMS+ telecounting factor groups.
 
@@ -3175,6 +3180,7 @@ class SemsApi:
                     operation_name=operation_name,
                     is_web=True,
                     token_type=_WEB_TELECOUNTING_ENDPOINT.token_type,
+                    raise_http_transport_errors=raise_http_transport_errors,
                 )
             except (OutOfRetries, SemsConnectionError, SemsRateLimitedError) as err:
                 last_error = err
