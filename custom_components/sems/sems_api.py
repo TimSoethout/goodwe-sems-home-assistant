@@ -2845,6 +2845,7 @@ class SemsApi:
             operation_name="getWebStationFlow API call",
             is_web=True,
             token_type=_WEB_STATION_FLOW_ENDPOINT.token_type,
+            raise_http_transport_errors=True,
         )
         return result if isinstance(result, dict) else {}
 

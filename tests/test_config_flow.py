@@ -920,8 +920,8 @@ async def test_reconfigure_station_change_preserves_registry_on_reload_failure(
     assert entry.unique_id == MOCK_STATION_ID_1
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
     assert sibling.data[CONF_USERNAME] == MOCK_USERNAME
-    assert ent_reg.async_get(entity_entry.entity_id) is None
-    assert dr.async_entries_for_config_entry(dev_reg, entry.entry_id) == []
+    assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
+    assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
     assert schedule_calls == [
         (sibling.entry_id, "new@example.com"),
         (entry.entry_id, "new@example.com"),
@@ -1003,8 +1003,8 @@ async def test_reconfigure_preserves_target_when_reload_scheduling_fails(
     assert entry.unique_id == MOCK_STATION_ID_1
     assert entry.data[CONF_USERNAME] == MOCK_USERNAME
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
-    assert ent_reg.async_get(entity_entry.entity_id) is None
-    assert dr.async_entries_for_config_entry(dev_reg, entry.entry_id) == []
+    assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
+    assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
 
 
 async def test_reconfigure_rolls_back_when_reload_returns_false(
@@ -1056,7 +1056,65 @@ async def test_reconfigure_rolls_back_when_reload_returns_false(
 
     assert entry.data[CONF_USERNAME] == MOCK_USERNAME
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
-    assert ent_reg.async_get(entity_entry.entity_id) is None
+    assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
+
+
+async def test_reconfigure_rolls_back_when_post_clear_reload_returns_false(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    mock_setup_entry,
+) -> None:
+    """A station reconfigure rolls back if the post-clear reload fails."""
+    del enable_custom_integrations
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_1,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+    reload_attempts = 0
+
+    async def reload_sequence(entry_id: str) -> bool:
+        nonlocal reload_attempts
+        reload_attempts += 1
+        if reload_attempts == 2:
+            return False
+        return True
+
+    result = await entry.start_reconfigure_flow(hass)
+    with (
+        patch.object(SemsApi, "test_authentication", return_value=True),
+        patch.object(
+            SemsApi,
+            "getPowerStationIds",
+            return_value=[MOCK_STATION_ID_2],
+        ),
+        patch.object(SemsApi, "close"),
+        patch.object(
+            hass.config_entries,
+            "async_reload",
+            side_effect=reload_sequence,
+        ),
+        pytest.raises(
+            HomeAssistantError,
+            match="reload failed after registry clear",
+        ),
+    ):
+        await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "new@example.com",
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_2,
+            },
+        )
+
+    assert entry.data[CONF_USERNAME] == MOCK_USERNAME
+    assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
 
 
 async def test_reconfigure_reports_failed_compensation_reload(

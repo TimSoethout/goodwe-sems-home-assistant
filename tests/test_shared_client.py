@@ -39,6 +39,7 @@ from custom_components.sems.coordinator import (
 )
 from custom_components.sems.models import (
     BatteryCabinet,
+    BatteryRecord,
     InverterRecord,
     SemsData,
 )
@@ -190,6 +191,33 @@ async def test_coordinator_connection_recovery(hass: HomeAssistant) -> None:
         recovered = await coordinator._async_update_data()
 
     assert recovered.inverter(f"GW0000SN{MOCK_STATION_ID_1[:8]}") is not None
+
+
+async def test_immediate_charging_connection_error_is_optional(
+    hass: HomeAssistant,
+) -> None:
+    """Immediate-charging transport failure does not fail the station refresh."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+    api = SemsApi(hass, MOCK_USERNAME, MOCK_PASSWORD)
+    coordinator = SemsDataUpdateCoordinator(hass, api, entry)
+    batteries = {
+        "GW0000SN000TEST1": {
+            "cabinet": BatteryRecord(
+                name="Battery cabinet",
+                functions={},
+            )
+        }
+    }
+
+    with patch.object(
+        SemsApi,
+        "getBatteryImmediateChargingStates",
+        side_effect=SemsConnectionError("offline"),
+    ):
+        result = await coordinator._async_get_immediate_charging(batteries)
+
+    assert result == {}
 
 
 @pytest.mark.parametrize(

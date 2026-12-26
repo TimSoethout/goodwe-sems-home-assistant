@@ -1181,6 +1181,29 @@ class TestSemsApi:
         assert result == expected_token
         mock_http_request.assert_called_once()
 
+    @pytest.mark.parametrize("status_code", [408, 503])
+    def test_station_flow_http_transport_error_is_connection_error(self, status_code):
+        """Optional station flow HTTP outages propagate as connection errors."""
+        response = requests.Response()
+        response.status_code = status_code
+        response.url = "https://sems.example/station-flow"
+        with (
+            patch.object(
+                self.api,
+                "_get_authenticated_request_context",
+                return_value=("https://sems.example/station-flow", {}, 1),
+            ),
+            patch.object(
+                self.api,
+                "_make_http_request",
+                side_effect=requests.HTTPError(
+                    "station flow unavailable", response=response
+                ),
+            ),
+            pytest.raises(SemsConnectionError, match="transport failed"),
+        ):
+            self.api.getWebStationFlow("station")
+
     def test_hash_password_for_new_login(self):
         """Test SEMS+ password encoding."""
         assert self.api._hash_password_for_new_login("sems_test_password") == (

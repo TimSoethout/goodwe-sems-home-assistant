@@ -304,6 +304,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         username: str,
         password: str,
         station_id: str,
+        clear_registry: bool,
     ) -> config_entries.ConfigFlowResult:
         """Commit account-entry reconfiguration and roll back on failure."""
         old_entry_states = [
@@ -335,12 +336,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_STATION_ID: station_id,
                 },
             )
-            for entry in account_entries:
-                attempted_entries.append(entry)
-                if not await self.hass.config_entries.async_reload(entry.entry_id):
-                    raise HomeAssistantError(
-                        f"Config entry reload failed for {entry.entry_id}"
-                    )
+            await self._async_reload_reconfigure_entries(
+                reconfigure_entry,
+                account_entries,
+                clear_registry,
+                attempted_entries,
+            )
         except BaseException as original_error:
             rollback_error = await self._async_rollback_reconfigure(
                 old_entry_states,
@@ -350,6 +351,33 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 raise rollback_error from original_error
             raise
         return result
+
+    async def _async_reload_reconfigure_entries(
+        self,
+        reconfigure_entry: config_entries.ConfigEntry,
+        account_entries: list[config_entries.ConfigEntry],
+        clear_registry: bool,
+        attempted_entries: list[config_entries.ConfigEntry],
+    ) -> None:
+        """Reload reconfigured entries, optionally clearing old registry state."""
+        for entry in account_entries:
+            attempted_entries.append(entry)
+            if not await self.hass.config_entries.async_reload(entry.entry_id):
+                raise HomeAssistantError(
+                    f"Config entry reload failed for {entry.entry_id}"
+                )
+        if not clear_registry:
+            return
+        ent_reg = er.async_get(self.hass)
+        ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
+        dev_reg = dr.async_get(self.hass)
+        dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
+        for entry in account_entries:
+            if not await self.hass.config_entries.async_reload(entry.entry_id):
+                raise HomeAssistantError(
+                    f"Config entry reload failed after registry clear "
+                    f"for {entry.entry_id}"
+                )
 
     async def _async_rollback_reconfigure(
         self,
@@ -428,17 +456,13 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             station_ids,
                         )
 
-                        if station_id != current_station_id:
-                            ent_reg = er.async_get(self.hass)
-                            ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
-                            dev_reg = dr.async_get(self.hass)
-                            dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
                         result = await self._async_commit_reconfigure(
                             reconfigure_entry,
                             account_entries,
                             username,
                             password,
                             station_id,
+                            clear_registry=station_id != current_station_id,
                         )
                         return result
         return self.async_show_form(
