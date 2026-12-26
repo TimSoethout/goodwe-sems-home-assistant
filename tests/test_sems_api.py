@@ -1181,6 +1181,22 @@ class TestSemsApi:
         assert result == expected_token
         mock_http_request.assert_called_once()
 
+    @pytest.mark.parametrize(
+        ("flow", "expected"),
+        [
+            ({}, ({}, True)),
+            ({"pAc": 1.5}, ({"pAc": 1.5}, False)),
+        ],
+    )
+    def test_optional_station_flow_result(
+        self, flow: dict, expected: tuple[dict, bool]
+    ):
+        """Empty station flow is source-unavailable; populated flow is available."""
+        with patch.object(SemsApi, "getWebStationFlow", return_value=flow):
+            assert (
+                self.api._fetch_optional_station_flow("station", False, 2) == expected
+            )
+
     @pytest.mark.parametrize("status_code", [408, 503])
     def test_station_flow_http_transport_error_is_connection_error(self, status_code):
         """Optional station flow HTTP outages propagate as connection errors."""

@@ -372,12 +372,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
         dev_reg = dr.async_get(self.hass)
         dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
-        for entry in account_entries:
-            if not await self.hass.config_entries.async_reload(entry.entry_id):
-                raise HomeAssistantError(
-                    f"Config entry reload failed after registry clear "
-                    f"for {entry.entry_id}"
-                )
+        if not await self.hass.config_entries.async_reload(reconfigure_entry.entry_id):
+            raise HomeAssistantError(
+                f"Config entry reload failed after registry clear "
+                f"for {reconfigure_entry.entry_id}"
+            )
 
     async def _async_rollback_reconfigure(
         self,

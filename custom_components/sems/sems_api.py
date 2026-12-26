@@ -1971,14 +1971,14 @@ class SemsApi:
     ) -> tuple[dict[str, Any], bool]:
         """Fetch station flow, marking it unavailable but not coordinator-critical."""
         try:
-            return (
-                self.getWebStationFlow(
-                    power_station_id,
-                    renew_token,
-                    max_token_retries,
-                ),
-                False,
+            flow = self.getWebStationFlow(
+                power_station_id,
+                renew_token,
+                max_token_retries,
             )
+            if not flow:
+                return {}, True
+            return flow, False
         except (
             OutOfRetries,
             SemsConnectionError,
