@@ -956,6 +956,11 @@ async def test_reconfigure_preserves_target_when_reload_scheduling_fails(
         "old-target-station-sensor",
         config_entry=entry,
     )
+    ent_reg.async_update_entity(
+        entity_entry.entity_id,
+        name="Customized old station",
+        icon="mdi:home-assistant",
+    )
     dev_reg = dr.async_get(hass)
     dev_reg.async_get_or_create(
         config_entry_id=entry.entry_id,
@@ -1083,6 +1088,29 @@ async def test_reconfigure_rolls_back_when_post_clear_reload_returns_false(
     )
     entry.add_to_hass(hass)
     reload_attempts = 0
+    ent_reg = er.async_get(hass)
+    entity_entry = ent_reg.async_get_or_create(
+        Platform.SENSOR,
+        DOMAIN,
+        "rollback-sensor",
+        config_entry=entry,
+    )
+    ent_reg.async_update_entity(
+        entity_entry.entity_id,
+        name="Customized rollback sensor",
+        icon="mdi:backup",
+    )
+    ent_reg.async_update_entity_options(
+        entity_entry.entity_id,
+        "sensor",
+        {"custom": "preserved"},
+    )
+    dev_reg = dr.async_get(hass)
+    device_entry = dev_reg.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "rollback-device")},
+        name="Customized rollback device",
+    )
 
     async def reload_sequence(entry_id: str) -> bool:
         nonlocal reload_attempts
@@ -1121,6 +1149,14 @@ async def test_reconfigure_rolls_back_when_post_clear_reload_returns_false(
 
     assert entry.data[CONF_USERNAME] == MOCK_USERNAME
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
+    restored_entity = ent_reg.async_get(entity_entry.entity_id)
+    assert restored_entity is not None
+    assert restored_entity.name == "Customized rollback sensor"
+    assert restored_entity.icon == "mdi:backup"
+    assert restored_entity.options["sensor"]["custom"] == "preserved"
+    restored_devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+    assert len(restored_devices) == 1
+    assert restored_devices[0].identifiers == device_entry.identifiers
 
 
 async def test_reconfigure_reports_failed_compensation_reload(

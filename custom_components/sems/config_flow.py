@@ -329,6 +329,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     reconfigure_entry.entry_id,
                 )
             )
+        registry_cleared_state = [False]
         try:
             for entry in account_entries:
                 if entry.entry_id == reconfigure_entry.entry_id:
@@ -358,6 +359,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 account_entries,
                 clear_registry,
                 attempted_entries,
+                registry_cleared_state,
             )
         except BaseException as original_error:
             rollback_error = await self._async_rollback_reconfigure(
@@ -366,6 +368,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 reconfigure_entry,
                 entity_entries,
                 device_entries,
+                registry_cleared_state[0],
             )
             if rollback_error is not None:
                 raise rollback_error from original_error
@@ -378,6 +381,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         account_entries: list[config_entries.ConfigEntry],
         clear_registry: bool,
         attempted_entries: list[config_entries.ConfigEntry],
+        registry_cleared_state: list[bool],
     ) -> None:
         """Reload reconfigured entries, optionally clearing old registry state."""
         for entry in account_entries:
@@ -392,6 +396,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
         dev_reg = dr.async_get(self.hass)
         dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
+        registry_cleared_state[0] = True
         if not await self.hass.config_entries.async_reload(reconfigure_entry.entry_id):
             raise HomeAssistantError(
                 f"Config entry reload failed after registry clear "
@@ -412,6 +417,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         reconfigure_entry: config_entries.ConfigEntry,
         entity_entries: tuple[Any, ...],
         device_entries: tuple[Any, ...],
+        registry_cleared: bool,
     ) -> HomeAssistantError | None:
         """Restore entry state and reload entries attempted by reconfiguration."""
         for rollback_entry, old_data, old_title, old_unique_id in old_entry_states:
@@ -421,7 +427,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 title=old_title,
                 unique_id=old_unique_id,
             )
-        if entity_entries or device_entries:
+        if registry_cleared and (entity_entries or device_entries):
             ent_reg = er.async_get(self.hass)
             dev_reg = dr.async_get(self.hass)
             ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
@@ -453,7 +459,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     labels=device.labels,
                 )
             for entry in entity_entries:
-                ent_reg.async_get_or_create(
+                restored_entity = ent_reg.async_get_or_create(
                     entry.domain,
                     entry.platform,
                     entry.unique_id,
@@ -477,6 +483,23 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     translation_key=entry.translation_key,
                     unit_of_measurement=entry.unit_of_measurement,
                 )
+                ent_reg.async_update_entity(
+                    restored_entity.entity_id,
+                    aliases=entry.aliases,
+                    area_id=entry.area_id,
+                    categories=entry.categories,
+                    disabled_by=entry.disabled_by,
+                    hidden_by=entry.hidden_by,
+                    icon=entry.icon,
+                    labels=entry.labels,
+                    name=entry.name,
+                )
+                for domain, options in entry.options.items():
+                    ent_reg.async_update_entity_options(
+                        restored_entity.entity_id,
+                        domain,
+                        options,
+                    )
         rollback_error: HomeAssistantError | None = None
         for entry in attempted_entries:
             try:
