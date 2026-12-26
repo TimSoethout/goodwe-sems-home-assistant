@@ -85,10 +85,21 @@ def _acquire_shared_api(hass: HomeAssistant, entry: ConfigEntry) -> _SharedApi:
 async def _async_release_api(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Release the entry's reference and close the client after the last one."""
     clients = _shared_clients(hass)
-    key = account_key(entry.data[CONF_USERNAME])
-    shared = clients.get(key)
-    if shared is None:
-        return
+    shared_entry = next(
+        (
+            (key, shared)
+            for key, shared in clients.items()
+            if entry.entry_id in shared.entry_ids
+        ),
+        None,
+    )
+    if shared_entry is None:
+        key = account_key(entry.data[CONF_USERNAME])
+        shared = clients.get(key)
+        if shared is None:
+            return
+    else:
+        key, shared = shared_entry
     shared.entry_ids.discard(entry.entry_id)
     if not shared.entry_ids:
         del clients[key]

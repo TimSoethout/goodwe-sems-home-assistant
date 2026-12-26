@@ -28,7 +28,7 @@ from .const import (
     redact_value,
     scan_interval_seconds,
 )
-from .runtime import SemsConfigEntry, _async_release_api
+from .runtime import SemsConfigEntry
 from .sems_api import SemsApi, SemsRateLimitedError
 
 _LOGGER = logging.getLogger(__name__)
@@ -358,8 +358,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         errors["base"] = "station_already_configured"
                     else:
                         old_entries = _account_entries(self.hass, current_username)
-                        for entry in old_entries:
-                            await _async_release_api(self.hass, entry)
 
                         result = self._commit_reconfigure(
                             reconfigure_entry,

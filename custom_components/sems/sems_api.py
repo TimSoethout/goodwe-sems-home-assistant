@@ -1388,6 +1388,14 @@ class SemsApi:
                     operation_name,
                     type(exception).__name__,
                 )
+                if (
+                    isinstance(exception, requests.HTTPError)
+                    and exception.response is not None
+                    and exception.response.status_code >= 500
+                ):
+                    raise SemsConnectionError(
+                        f"{operation_name} transport failed"
+                    ) from exception
                 return None
 
             if json_response is None:
@@ -3475,11 +3483,13 @@ class SemsApi:
             return cached[1]
 
         menu_id: str | None = None
+        discovery_failure: OutOfRetries | None = None
         try:
             tabs = self.getAllDeviceFunctionTabs(
                 serialNumber, renewToken=renewToken, maxTokenRetries=maxTokenRetries
             )
-        except OutOfRetries:
+        except OutOfRetries as err:
+            discovery_failure = err
             tabs = []
         menu = next(
             (
@@ -3514,7 +3524,7 @@ class SemsApi:
                 if isinstance(children, list):
                     menus.extend(child for child in children if isinstance(child, dict))
         if menu_id is None:
-            return {}
+            return self._control_discovery_result({}, discovery_failure)
 
         result = self.getDeviceFunctionTabMenus(
             serialNumber,
@@ -3526,8 +3536,18 @@ class SemsApi:
         if not isinstance(function_menus, dict) or not isinstance(
             function_menus.get("functions"), list
         ):
-            return {}
+            return self._control_discovery_result({}, discovery_failure)
         self._set_web_cache_entry(cache_key, (time.monotonic(), function_menus))
+        return function_menus
+
+    @staticmethod
+    def _control_discovery_result(
+        function_menus: dict[str, Any],
+        failure: OutOfRetries | None,
+    ) -> dict[str, Any]:
+        """Return discovered menus or preserve the retry failure."""
+        if failure is not None:
+            raise failure
         return function_menus
 
     def getBatteryImmediateChargingStates(
@@ -3738,6 +3758,24 @@ class SemsApi:
         """Parse one discovered write command into address/value metadata."""
         return parse_control_attributes(function, function_name)
 
+    @staticmethod
+    def _control_failure_reason(
+        failure: exceptions.HomeAssistantError | None,
+    ) -> str | None:
+        """Return retry guidance for a non-permission control failure."""
+        if failure is None or isinstance(failure, SemsPermissionError):
+            return None
+        if isinstance(failure, SemsRateLimitedError):
+            return (
+                "SEMS temporarily rate-limited the control request; "
+                f"retry after {failure.retry_after} seconds"
+            )
+        if isinstance(failure, SemsConnectionError):
+            return "SEMS was temporarily unreachable during the control request"
+        if isinstance(failure, _SemsControlMetadataError):
+            return "the discovered control metadata was invalid"
+        return "the control request failed after retries"
+
     def _try_web_change_status(
         self,
         inverter_sn: str,
@@ -3775,7 +3813,8 @@ class SemsApi:
         if parsed is None:
             return _ControlCommandAttempt(
                 succeeded=False,
-                action_discovered=False,
+                action_discovered=True,
+                failure=_SemsControlMetadataError(function_name),
             )
         address, function_id, value, log_name, log_action = parsed
         _LOGGER.debug(
@@ -3881,16 +3920,8 @@ class SemsApi:
         device = redact_value(device_name)
         serial = redact_value(inverterSn)
         station = redact_value(plant_id)
-        if failure is not None and not isinstance(failure, SemsPermissionError):
-            if isinstance(failure, SemsRateLimitedError):
-                reason = (
-                    "SEMS temporarily rate-limited the control request; "
-                    f"retry after {failure.retry_after} seconds"
-                )
-            elif isinstance(failure, SemsConnectionError):
-                reason = "SEMS was temporarily unreachable during the control request"
-            else:
-                reason = "the control request failed after retries"
+        reason = self._control_failure_reason(failure)
+        if reason is not None:
             message = (
                 f"Unable to {action} inverter {device} "
                 f"(serial {serial}) at station {station}: {reason}."
@@ -3914,6 +3945,10 @@ class _ControlCommandAttempt:
     succeeded: bool
     action_discovered: bool
     failure: exceptions.HomeAssistantError | None = None
+
+
+class _SemsControlMetadataError(exceptions.HomeAssistantError):
+    """Error indicating discovered control metadata could not be parsed."""
 
 
 class OutOfRetries(exceptions.HomeAssistantError):

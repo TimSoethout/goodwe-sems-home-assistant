@@ -48,7 +48,7 @@ from custom_components.sems.normalization import (
     normalize_station_data,
     parse_battery_menu,
 )
-from custom_components.sems.runtime import _shared_clients
+from custom_components.sems.runtime import _async_release_api, _shared_clients
 from custom_components.sems.sems_api import (
     OutOfRetries,
     SemsApi,
@@ -799,7 +799,7 @@ async def test_platform_setup_failure_is_config_entry_error(
 async def test_reconfigure_username_release_removes_old_shared_client(
     hass: HomeAssistant,
 ) -> None:
-    """Username reconfigure releases the old account client before reload."""
+    """Unload lookup releases an old client after account reconfiguration."""
     entry_1 = _entry(MOCK_STATION_ID_1)
     entry_2 = _entry(MOCK_STATION_ID_2)
     for entry in (entry_1, entry_2):
@@ -836,6 +836,7 @@ async def test_reconfigure_username_release_removes_old_shared_client(
             },
         )
         await hass.async_block_till_done()
+        assert mock_close.call_count == 1
 
     assert schedule_reload.call_count == 2
     assert {call.args[0] for call in schedule_reload.call_args_list} == {
@@ -845,10 +846,58 @@ async def test_reconfigure_username_release_removes_old_shared_client(
     reload_helper.assert_not_called()
     assert result["type"] == FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
-    assert old_key not in _shared_clients(hass)
+    assert old_key in _shared_clients(hass)
     assert entry_1.data[CONF_USERNAME] == "new@example.com"
     assert entry_2.data[CONF_USERNAME] == "new@example.com"
-    assert mock_close.call_count == 2
+    await _async_release_api(hass, entry_1)
+    await _async_release_api(hass, entry_2)
+    assert old_key not in _shared_clients(hass)
+
+
+async def test_reconfigure_rollback_keeps_loaded_shared_client(
+    hass: HomeAssistant,
+) -> None:
+    """A failed reload keeps the loaded entry attached to a usable client."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+
+    with _mock_api():
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    old_key = account_key(MOCK_USERNAME)
+    shared = _shared_clients(hass)[old_key]
+    result = await entry.start_reconfigure_flow(hass)
+    with (
+        patch.object(SemsApi, "test_authentication", return_value=True),
+        patch.object(
+            SemsApi,
+            "getPowerStationIds",
+            return_value=[MOCK_STATION_ID_2],
+        ),
+        patch.object(SemsApi, "close") as mock_close,
+        patch.object(
+            hass.config_entries,
+            "async_schedule_reload",
+            side_effect=RuntimeError("reload failed"),
+        ),
+        pytest.raises(RuntimeError, match="reload failed"),
+    ):
+        await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "new@example.com",
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_2,
+            },
+        )
+
+    assert _shared_clients(hass)[old_key] is shared
+    assert shared.entry_ids == {entry.entry_id}
+    mock_close.assert_called_once()
+    with _mock_api() as mock_get_data:
+        await entry.runtime_data.coordinator._async_update_data()
+    mock_get_data.assert_called_once()
 
 
 async def test_reauth_updates_all_entries_of_the_account(

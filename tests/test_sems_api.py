@@ -4117,8 +4117,9 @@ class TestSemsApi:
             ),
             patch.object(self.api, "getTopTreeByCode", return_value={}),
             patch.object(self.api, "getDeviceFunctionTabMenus") as mock_get_menus,
+            pytest.raises(OutOfRetries),
         ):
-            assert self.api.getInverterControlFunctions("inverter123") == {}
+            self.api.getInverterControlFunctions("inverter123")
 
         mock_get_menus.assert_not_called()
 
@@ -4273,6 +4274,25 @@ class TestSemsApi:
         mock_set_parameters.assert_called_once()
 
     @patch.object(SemsApi, "setDeviceFunctionParameters")
+    @patch.object(SemsApi, "getTopTreeByCode", return_value={})
+    @patch.object(SemsApi, "getAllDeviceFunctionTabs", side_effect=OutOfRetries)
+    def test_change_status_preserves_control_discovery_retry_failure(
+        self, mock_tabs, mock_tree, mock_set_parameters
+    ):
+        """Exhausted control discovery does not become a missing command."""
+        with pytest.raises(HomeAssistantError, match="failed after retries"):
+            self.api.change_status(
+                "inverter123",
+                1,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        mock_tabs.assert_called_once()
+        mock_tree.assert_called_once()
+        mock_set_parameters.assert_not_called()
+
+    @patch.object(SemsApi, "setDeviceFunctionParameters")
     @patch.object(SemsApi, "getInverterControlFunctions")
     def test_change_status_does_not_fallback_after_restart_transport_failure(
         self, mock_functions, mock_set_parameters
@@ -4335,6 +4355,79 @@ class TestSemsApi:
 
         assert mock_functions.call_count == 2
         mock_set_parameters.assert_called_once()
+
+    @patch.object(SemsApi, "setDeviceFunctionParameters")
+    @patch.object(
+        SemsApi,
+        "getInverterControlFunctions",
+        return_value={
+            "functions": [
+                {
+                    "translateKey": "restart",
+                    "address": "40332",
+                    "id": "function123",
+                    "controlAttr": "not-json",
+                }
+            ]
+        },
+    )
+    def test_change_status_does_not_fallback_from_malformed_restart(
+        self, mock_functions, mock_set_parameters
+    ):
+        """Malformed Restart metadata never sends Start up."""
+        with pytest.raises(HomeAssistantError, match="control metadata was invalid"):
+            self.api.change_status(
+                "inverter123",
+                1,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        mock_functions.assert_called_once()
+        mock_set_parameters.assert_not_called()
+
+    @patch.object(
+        SemsApi,
+        "getInverterControlFunctions",
+        return_value={
+            "functions": [
+                {
+                    "translateKey": "shutdown",
+                    "address": "40331",
+                    "id": "function123",
+                    "controlAttr": '[{"transKey":"shutdown","value":"2"}]',
+                }
+            ]
+        },
+    )
+    def test_change_status_reports_http_server_failure(self, mock_functions):
+        """A control HTTP 503 remains a retryable connectivity failure."""
+        response = requests.Response()
+        response.status_code = 503
+        response.url = "https://sems.example/api/control"
+        with (
+            patch.object(
+                self.api,
+                "_get_authenticated_request_context",
+                return_value=("https://sems.example/api/control", {}, 1),
+            ),
+            patch.object(
+                self.api,
+                "_make_http_request",
+                side_effect=requests.HTTPError(
+                    "service unavailable", response=response
+                ),
+            ),
+            pytest.raises(HomeAssistantError, match="temporarily unreachable"),
+        ):
+            self.api.change_status(
+                "inverter123",
+                2,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        mock_functions.assert_called_once()
 
     @patch.object(SemsApi, "getInverterControlFunctions")
     def test_change_status_rejects_unsupported_web_status(self, mock_functions):
@@ -4427,9 +4520,7 @@ class TestSemsApi:
     def test_change_status_rejects_malformed_control_attributes(
         self, mock_functions, mock_web_control
     ):
-        with pytest.raises(
-            HomeAssistantError, match=r"SEMS\+ Web control was rejected"
-        ):
+        with pytest.raises(HomeAssistantError, match="control metadata was invalid"):
             self.api.change_status(
                 "inverter123",
                 2,
