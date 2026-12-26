@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+## 12.0.0-beta.4 - 2026-12-26
+
+## Harden account and failure handling
+
+- Preserve config-entry, device, and entity registry state when account
+  reconfiguration fails before changes are committed.
+- Keep optional station-flow, battery, and EV transport failures scoped to
+  their source instead of marking the whole station unreachable.
+- Prefer a definitive credential rejection over mixed login transport failures.
+- Preserve transient control failure causes instead of showing misleading
+  permission or re-registration guidance.
+- Normalize EV charger configuration boolean values, including string `0`/`1`
+  and true/false forms.
+
+### Compatibility and limitations
+
+- This beta requires HACS prerelease updates to be enabled.
+- No configuration or entity migration is required.
+- No live control commands or credentialed write operations were used for
+  validation.
+- The failure-handling changes are covered by regression tests.
+- Live SEMS control hardware behavior remains to be verified separately.
+
+### Related
+
+- [#390](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/390) -
+  reconfiguration registry rollback.
+- [#391](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/391) -
+  optional station-flow transport failures.
+- [#392](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/392) -
+  mixed authentication outcomes.
+- [#393](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/393) -
+  transient control failure classification.
+- [#394](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/394) -
+  EV charger string boolean values.
+- [#395](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/395) -
+  failure-handling boundary fixes.
+
+### Contributors
+
+- [@TimSoethout](https://github.com/TimSoethout) - implementation, regression
+  coverage, and release preparation.
+- [@Copilot](https://github.com/apps/copilot-swe-agent) - implementation and
+  regression coverage.
+
 ## 12.0.0-beta.3 - 2026-12-23
 
 ## Improve charging controls, counters, and localization
