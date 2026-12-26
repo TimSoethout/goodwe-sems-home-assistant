@@ -297,7 +297,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if api is not None:
                 await self.hass.async_add_executor_job(api.close)
 
-    def _commit_reconfigure(
+    async def _async_commit_reconfigure(
         self,
         reconfigure_entry: config_entries.ConfigEntry,
         account_entries: list[config_entries.ConfigEntry],
@@ -310,7 +310,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             (entry, dict(entry.data), entry.title, entry.unique_id)
             for entry in account_entries
         ]
-        scheduled_entries: list[config_entries.ConfigEntry] = []
+        reloaded_entries: list[config_entries.ConfigEntry] = []
         try:
             for entry in account_entries:
                 if entry.entry_id == reconfigure_entry.entry_id:
@@ -336,9 +336,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 },
             )
             for entry in account_entries:
-                self.hass.config_entries.async_schedule_reload(entry.entry_id)
-                scheduled_entries.append(entry)
-        except Exception:
+                if not await self.hass.config_entries.async_reload(entry.entry_id):
+                    raise HomeAssistantError(
+                        f"Config entry reload failed for {entry.entry_id}"
+                    )
+                reloaded_entries.append(entry)
+        except BaseException:
             for rollback_entry, old_data, old_title, old_unique_id in old_entry_states:
                 self.hass.config_entries.async_update_entry(
                     rollback_entry,
@@ -346,8 +349,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     title=old_title,
                     unique_id=old_unique_id,
                 )
-            for entry in scheduled_entries:
-                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            for entry in reloaded_entries:
+                await self.hass.config_entries.async_reload(entry.entry_id)
             raise
         return result
 
@@ -394,7 +397,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             station_ids,
                         )
 
-                        result = self._commit_reconfigure(
+                        result = await self._async_commit_reconfigure(
                             reconfigure_entry,
                             account_entries,
                             username,

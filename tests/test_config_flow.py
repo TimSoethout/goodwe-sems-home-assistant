@@ -30,7 +30,12 @@ from custom_components.sems.config_flow import (
     validate_credentials,
 )
 from custom_components.sems.const import CONF_STATION_ID, DOMAIN
-from custom_components.sems.sems_api import NEW_LOGIN_URL, SemsApi, SemsRateLimitedError
+from custom_components.sems.sems_api import (
+    NEW_LOGIN_URL,
+    OLD_LOGIN_URL,
+    SemsApi,
+    SemsRateLimitedError,
+)
 
 MOCK_USERNAME = "test@example.com"
 MOCK_PASSWORD = "test_password"
@@ -440,26 +445,16 @@ async def test_login_fallback_mixed_rejection_is_invalid_auth(
     del enable_custom_integrations
     result = await _init_flow(hass)
 
-    def reject_credentials(api, _username, _password):
-        api._saw_credential_rejection = True
-        return None
+    def login_response(url, *args, **kwargs):
+        if url == OLD_LOGIN_URL:
+            return {"code": "1001", "msg": "invalid credentials", "data": {}}
+        raise requests.ConnectionError("offline")
 
     with (
         patch.object(
             SemsApi,
-            "_get_web_login_token",
-            side_effect=requests.ConnectionError("offline"),
-        ),
-        patch.object(
-            SemsApi,
-            "_get_new_login_token",
-            side_effect=requests.ConnectionError("offline"),
-        ),
-        patch.object(
-            SemsApi,
-            "_get_legacy_login_token",
-            autospec=True,
-            side_effect=reject_credentials,
+            "_make_http_request",
+            side_effect=login_response,
         ),
         patch.object(SemsApi, "close") as mock_close,
     ):
@@ -865,13 +860,14 @@ async def test_reconfigure_station_change_preserves_registry_on_reload_failure(
     schedule_calls: list[tuple[str, str]] = []
     target_failed = False
 
-    def fail_target_reload(entry_id: str) -> None:
+    async def fail_target_reload(entry_id: str) -> bool:
         nonlocal target_failed
         affected = sibling if entry_id == sibling.entry_id else entry
         schedule_calls.append((entry_id, affected.data[CONF_USERNAME]))
         if entry_id == entry.entry_id and not target_failed:
             target_failed = True
             raise RuntimeError("reload failed")
+        return True
 
     with (
         patch.object(SemsApi, "test_authentication", return_value=True),
@@ -883,7 +879,7 @@ async def test_reconfigure_station_change_preserves_registry_on_reload_failure(
         patch.object(SemsApi, "close"),
         patch.object(
             hass.config_entries,
-            "async_schedule_reload",
+            "async_reload",
             side_effect=fail_target_reload,
         ),
         pytest.raises(RuntimeError, match="reload failed"),
@@ -941,7 +937,7 @@ async def test_reconfigure_preserves_target_when_reload_scheduling_fails(
 
     result = await entry.start_reconfigure_flow(hass)
 
-    def fail_reload_after_commit(entry_id: str) -> None:
+    async def fail_reload_after_commit(entry_id: str) -> bool:
         assert entry_id == entry.entry_id
         assert entry.data[CONF_USERNAME] == "new@example.com"
         assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_2
@@ -957,7 +953,7 @@ async def test_reconfigure_preserves_target_when_reload_scheduling_fails(
         patch.object(SemsApi, "close"),
         patch.object(
             hass.config_entries,
-            "async_schedule_reload",
+            "async_reload",
             side_effect=fail_reload_after_commit,
         ),
         pytest.raises(RuntimeError, match="target reload failed"),
@@ -976,6 +972,58 @@ async def test_reconfigure_preserves_target_when_reload_scheduling_fails(
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
     assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
     assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
+
+
+async def test_reconfigure_rolls_back_when_reload_returns_false(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    mock_setup_entry,
+) -> None:
+    """A false reload result restores the old station and registry."""
+    del enable_custom_integrations
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_1,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    ent_reg = er.async_get(hass)
+    entity_entry = ent_reg.async_get_or_create(
+        Platform.SENSOR,
+        DOMAIN,
+        "old-false-reload-sensor",
+        config_entry=entry,
+    )
+
+    result = await entry.start_reconfigure_flow(hass)
+    with (
+        patch.object(SemsApi, "test_authentication", return_value=True),
+        patch.object(
+            SemsApi,
+            "getPowerStationIds",
+            return_value=[MOCK_STATION_ID_2],
+        ),
+        patch.object(SemsApi, "close"),
+        patch.object(hass.config_entries, "async_reload", return_value=False),
+        pytest.raises(HomeAssistantError, match="reload failed"),
+    ):
+        await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "new@example.com",
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_2,
+            },
+        )
+
+    assert entry.data[CONF_USERNAME] == MOCK_USERNAME
+    assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
+    assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
 
 
 async def test_reconfigure_moves_only_stations_owned_by_new_account(
@@ -1027,7 +1075,9 @@ async def test_reconfigure_moves_only_stations_owned_by_new_account(
             return_value=[new_station_id, target_account_station_id],
         ),
         patch.object(SemsApi, "close"),
-        patch.object(hass.config_entries, "async_schedule_reload") as schedule_reload,
+        patch.object(
+            hass.config_entries, "async_reload", return_value=True
+        ) as reload_entry,
     ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -1047,7 +1097,7 @@ async def test_reconfigure_moves_only_stations_owned_by_new_account(
         CONF_STATION_ID: MOCK_STATION_ID_2,
     }
     assert target_account_entry.data[CONF_PASSWORD] == "new_password"
-    assert {call.args[0] for call in schedule_reload.call_args_list} == {
+    assert {call.args[0] for call in reload_entry.call_args_list} == {
         entry.entry_id,
         target_account_entry.entry_id,
     }

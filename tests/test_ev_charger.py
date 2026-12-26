@@ -224,9 +224,7 @@ def test_ev_charger_http_503_does_not_abort_station_refresh(mock_statistics):
         patch.object(
             SemsApi,
             "_make_http_request",
-            side_effect=requests.HTTPError(
-                "service unavailable", response=response
-            ),
+            side_effect=requests.HTTPError("service unavailable", response=response),
         ),
     ):
         result = _web_api().getWebData(STATION_ID)
@@ -669,9 +667,9 @@ def test_ev_charger_config_switch_normalizes_api_booleans(
     """Config switches do not rely on truthiness for API strings."""
     coordinator = _coordinator({"detail": {"phaseSwitch": value}})
 
-    assert EvChargerConfigSwitch(
-        coordinator, CHARGER_SN, "phaseSwitch"
-    ).is_on is expected
+    assert (
+        EvChargerConfigSwitch(coordinator, CHARGER_SN, "phaseSwitch").is_on is expected
+    )
 
 
 def test_ev_charger_percentage_factor_uses_unit_of_ratio():

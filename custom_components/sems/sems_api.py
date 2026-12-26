@@ -696,6 +696,7 @@ class SemsApi:
         operation_name: str = "HTTP request",
         validate_code: bool = True,
         method: str = "POST",
+        raise_http_transport_errors: bool = False,
     ) -> dict[str, Any] | None:
         """Make a generic HTTP request with error handling and optional code validation."""
         self._raise_if_cooling_down(operation_name)
@@ -1328,6 +1329,7 @@ class SemsApi:
         is_web: bool = False,
         retry_on_api_error: bool = True,
         token_type: TokenType | None = None,
+        raise_http_transport_errors: bool = False,
     ) -> Any | None:
         """Make an API call, re-authenticating at most once for a rejected token.
 
@@ -1361,6 +1363,7 @@ class SemsApi:
                     method=method,
                     operation_name=operation_name,
                     validate_code=retry_on_api_error,
+                    raise_http_transport_errors=raise_http_transport_errors,
                 )
             except SemsAuthExpiredError as exception:
                 if may_reauthenticate:
@@ -1392,7 +1395,7 @@ class SemsApi:
                     type(exception).__name__,
                 )
                 if (
-                    url_part == _WEB_CONTROL_WRITE_PATH
+                    (url_part == _WEB_CONTROL_WRITE_PATH or raise_http_transport_errors)
                     and isinstance(exception, requests.HTTPError)
                     and exception.response is not None
                     and (
@@ -3414,6 +3417,7 @@ class SemsApi:
             is_web=True,
             retry_on_api_error=False,
             token_type=_WEB_DEVICE_FUNCTION_TREE_ENDPOINT.token_type,
+            raise_http_transport_errors=True,
         )
         return result if isinstance(result, dict) else {}
 
@@ -3437,6 +3441,7 @@ class SemsApi:
             is_web=True,
             retry_on_api_error=False,
             token_type=_WEB_DEVICE_ALL_FUNCTION_TABS_ENDPOINT.token_type,
+            raise_http_transport_errors=True,
         )
         return (
             [menu for menu in result if isinstance(menu, dict)]
@@ -3470,6 +3475,7 @@ class SemsApi:
             is_web=True,
             retry_on_api_error=False,
             token_type=_WEB_DEVICE_FUNCTION_MENUS_ENDPOINT.token_type,
+            raise_http_transport_errors=True,
         )
         return result if isinstance(result, dict) else {}
 

@@ -503,72 +503,56 @@ class TestSemsApi:
     ):
         """A confirmed rejection wins over other login transports failing."""
 
-        def reject_credentials(_username, _password):
-            self.api._saw_credential_rejection = True
-            return None
+        def login_response(url, *args, **kwargs):
+            if url == OLD_LOGIN_URL:
+                return {"code": "1001", "msg": "invalid credentials", "data": {}}
+            raise requests.ConnectionError("offline")
 
         with (
             patch.object(
                 self.api,
-                "_get_web_login_token",
-                side_effect=requests.ConnectionError("offline"),
-            ),
-            patch.object(
-                self.api,
-                "_get_new_login_token",
-                side_effect=requests.ConnectionError("offline"),
-            ),
-            patch.object(
-                self.api,
-                "_get_legacy_login_token",
-                side_effect=reject_credentials,
+                "_make_http_request",
+                side_effect=login_response,
             ),
         ):
             assert self.api.test_authentication() is False
 
     def test_authentication_preserves_web_rejection_across_fallback_outage(self):
         """A Web credential rejection survives later login transports failing."""
-        web_calls = 0
 
-        def web_login(_username, _password):
-            nonlocal web_calls
-            web_calls += 1
-            if web_calls == 1:
-                self.api._saw_credential_rejection = True
-                return None
+        def login_response(url, *args, **kwargs):
+            operation_name = kwargs.get("operation_name", "")
+            if operation_name == "SEMS+ Web login API call":
+                return {"code": "1001", "msg": "invalid credentials", "data": {}}
+            if url == OLD_LOGIN_URL:
+                raise requests.ConnectionError("offline")
             raise requests.ConnectionError("offline")
 
         with (
             patch.object(
                 self.api,
-                "_get_web_login_token",
-                side_effect=web_login,
-            ),
-            patch.object(
-                self.api,
-                "_get_new_login_token",
-                side_effect=requests.ConnectionError("offline"),
-            ),
-            patch.object(
-                self.api,
-                "_get_legacy_login_token",
-                side_effect=requests.ConnectionError("offline"),
+                "_make_http_request",
+                side_effect=login_response,
             ),
         ):
             assert self.api.test_authentication() is False
 
     def test_login_rejection_does_not_leak_into_later_attempt(self):
         """A prior mixed login result does not hide a later outage."""
-
-        def reject_credentials(_username, _password):
-            self.api._saw_credential_rejection = True
-            return None
+        assert (
+            self.api._extract_login_token(
+                {"code": "1001", "msg": "invalid", "data": {}},
+                "new",
+                "login API call",
+            )
+            is None
+        )
 
         with (
             patch.object(
                 self.api,
                 "_get_new_login_token",
-                side_effect=reject_credentials,
+                return_value=None,
             ),
             patch.object(
                 self.api,
@@ -576,9 +560,9 @@ class TestSemsApi:
                 return_value={"token": "legacy-token"},
             ),
         ):
-            assert self.api.getLoginToken(
-                self.username, self.password
-            ) == {"token": "legacy-token"}
+            assert self.api.getLoginToken(self.username, self.password) == {
+                "token": "legacy-token"
+            }
 
         with (
             patch.object(
@@ -4291,6 +4275,33 @@ class TestSemsApi:
         mock_tabs.assert_called_once()
         mock_tree.assert_called_once()
         mock_set_parameters.assert_not_called()
+
+    @pytest.mark.parametrize("status_code", [408, 503])
+    def test_control_discovery_http_error_is_connection_failure(
+        self,
+        status_code,
+    ):
+        """Control metadata 408/5xx remains a retryable transport failure."""
+        response = requests.Response()
+        response.status_code = status_code
+        response.url = "https://sems.example/control-discovery"
+
+        with (
+            patch.object(
+                self.api,
+                "_get_authenticated_request_context",
+                return_value=("https://sems.example/control-discovery", {}, 1),
+            ),
+            patch.object(
+                self.api,
+                "_make_http_request",
+                side_effect=requests.HTTPError(
+                    "control discovery unavailable", response=response
+                ),
+            ),
+            pytest.raises(SemsConnectionError, match="transport failed"),
+        ):
+            self.api.getInverterControlFunctions("inverter123")
 
     @patch.object(SemsApi, "setDeviceFunctionParameters")
     @patch.object(SemsApi, "getInverterControlFunctions")
