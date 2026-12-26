@@ -81,6 +81,31 @@ def test_test_dependencies_install_home_assistant_bluetooth_extra() -> None:
     assert "pytest-homeassistant[bluetooth]==$version" in devcontainer
 
 
+def test_devcontainer_does_not_mount_or_modify_host_skills() -> None:
+    devcontainer = json.loads(
+        (REPO_ROOT / ".devcontainer" / "devcontainer.json").read_text(encoding="utf-8")
+    )
+
+    assert "skills" not in devcontainer["initializeCommand"]
+    assert not any("/.copilot/skills" in mount for mount in devcontainer["mounts"])
+    assert "link-copilot-skills.sh" not in devcontainer["postCreateCommand"]
+
+
+def test_devcontainer_mounts_host_copilot_settings() -> None:
+    devcontainer = json.loads(
+        (REPO_ROOT / ".devcontainer" / "devcontainer.json").read_text(encoding="utf-8")
+    )
+
+    settings_mount = (
+        "type=bind,source=${localEnv:HOME}/.copilot/settings.json,"
+        "target=/root/.copilot/settings.json,readonly"
+    )
+    assert settings_mount in devcontainer["mounts"]
+    assert (
+        '"${localEnv:HOME}/.copilot/settings.json"' in devcontainer["initializeCommand"]
+    )
+
+
 def test_devcontainer_syncs_go2rtc_binary_with_home_assistant() -> None:
     setup_script = (REPO_ROOT / ".devcontainer" / "setup.sh").read_text(
         encoding="utf-8"
