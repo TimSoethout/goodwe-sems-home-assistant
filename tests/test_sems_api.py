@@ -4494,6 +4494,52 @@ class TestSemsApi:
 
         mock_functions.assert_called_once()
 
+    @patch.object(
+        SemsApi,
+        "getInverterControlFunctions",
+        return_value={
+            "functions": [
+                {
+                    "translateKey": "shutdown",
+                    "address": "40331",
+                    "id": "function123",
+                    "controlAttr": '[{"transKey":"shutdown","value":"2"}]',
+                }
+            ]
+        },
+    )
+    def test_change_status_reports_ordinary_http_failure_as_permission(
+        self, mock_functions
+    ):
+        """Ordinary HTTP failures keep the existing permission guidance."""
+        response = requests.Response()
+        response.status_code = 404
+        response.url = "https://sems.example/api/control"
+        with (
+            patch.object(
+                self.api,
+                "_get_authenticated_request_context",
+                return_value=("https://sems.example/api/control", {}, 1),
+            ),
+            patch.object(
+                self.api,
+                "_make_http_request",
+                side_effect=requests.HTTPError("not found", response=response),
+            ),
+            pytest.raises(
+                HomeAssistantError,
+                match="remote-control permission",
+            ),
+        ):
+            self.api.change_status(
+                "inverter123",
+                2,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        mock_functions.assert_called_once()
+
     @patch.object(SemsApi, "getInverterControlFunctions")
     def test_change_status_rejects_unsupported_web_status(self, mock_functions):
         with pytest.raises(HomeAssistantError, match="unsupported inverter status"):
