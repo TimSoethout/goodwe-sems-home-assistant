@@ -384,24 +384,107 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         registry_cleared_state: list[bool],
     ) -> None:
         """Reload reconfigured entries, optionally clearing old registry state."""
+        if clear_registry:
+            ent_reg = er.async_get(self.hass)
+            ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
+            dev_reg = dr.async_get(self.hass)
+            dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
+            registry_cleared_state[0] = True
         for entry in account_entries:
             attempted_entries.append(entry)
             if not await self.hass.config_entries.async_reload(entry.entry_id):
                 raise HomeAssistantError(
                     f"Config entry reload failed for {entry.entry_id}"
                 )
-        if not clear_registry:
-            return
+
+    def _restore_registry_snapshot(
+        self,
+        reconfigure_entry: config_entries.ConfigEntry,
+        entity_entries: tuple[Any, ...],
+        device_entries: tuple[Any, ...],
+    ) -> None:
+        """Restore snapshotted entity and device registry customizations."""
         ent_reg = er.async_get(self.hass)
-        ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
         dev_reg = dr.async_get(self.hass)
+        ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
         dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
-        registry_cleared_state[0] = True
-        if not await self.hass.config_entries.async_reload(reconfigure_entry.entry_id):
-            raise HomeAssistantError(
-                f"Config entry reload failed after registry clear "
-                f"for {reconfigure_entry.entry_id}"
+        device_id_map: dict[str, str] = {}
+        for device in device_entries:
+            restored_device = dev_reg.async_get_or_create(
+                config_entry_id=reconfigure_entry.entry_id,
+                config_subentry_id=device.config_subentry_id,
+                configuration_url=device.configuration_url,
+                connections=device.connections,
+                disabled_by=device.disabled_by,
+                entry_type=device.entry_type,
+                hw_version=device.hw_version,
+                identifiers=device.identifiers,
+                manufacturer=device.manufacturer,
+                model=device.model,
+                model_id=device.model_id,
+                name=device.name,
+                serial_number=device.serial_number,
+                sw_version=device.sw_version,
+                via_device_id=device.via_device_id,
             )
+            device_id_map[device.id] = restored_device.id
+            dev_reg.async_update_device(
+                restored_device.id,
+                area_id=device.area_id,
+                name_by_user=device.name_by_user,
+                labels=device.labels,
+            )
+        for device in device_entries:
+            if (
+                device.via_device_id is not None
+                and device.via_device_id in device_id_map
+            ):
+                dev_reg.async_update_device(
+                    device_id_map[device.id],
+                    via_device_id=device_id_map[device.via_device_id],
+                )
+        for entry in entity_entries:
+            restored_entity = ent_reg.async_get_or_create(
+                entry.domain,
+                entry.platform,
+                entry.unique_id,
+                suggested_object_id=entry.entity_id.split(".", 1)[-1],
+                capabilities=entry.capabilities,
+                config_entry=reconfigure_entry,
+                config_subentry_id=entry.config_subentry_id,
+                device_id=(
+                    device_id_map[entry.device_id]
+                    if entry.device_id is not None
+                    else None
+                ),
+                disabled_by=entry.disabled_by,
+                entity_category=entry.entity_category,
+                hidden_by=entry.hidden_by,
+                has_entity_name=entry.has_entity_name,
+                original_device_class=entry.original_device_class,
+                original_icon=entry.original_icon,
+                original_name=entry.original_name,
+                supported_features=entry.supported_features,
+                translation_key=entry.translation_key,
+                unit_of_measurement=entry.unit_of_measurement,
+            )
+            ent_reg.async_update_entity(
+                restored_entity.entity_id,
+                aliases=entry.aliases,
+                area_id=entry.area_id,
+                categories=entry.categories,
+                disabled_by=entry.disabled_by,
+                hidden_by=entry.hidden_by,
+                icon=entry.icon,
+                labels=entry.labels,
+                name=entry.name,
+            )
+            for domain, options in entry.options.items():
+                ent_reg.async_update_entity_options(
+                    restored_entity.entity_id,
+                    domain,
+                    options,
+                )
 
     async def _async_rollback_reconfigure(
         self,
@@ -428,78 +511,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 unique_id=old_unique_id,
             )
         if registry_cleared and (entity_entries or device_entries):
-            ent_reg = er.async_get(self.hass)
-            dev_reg = dr.async_get(self.hass)
-            ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
-            dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
-            device_id_map: dict[str, str] = {}
-            for device in device_entries:
-                restored_device = dev_reg.async_get_or_create(
-                    config_entry_id=reconfigure_entry.entry_id,
-                    config_subentry_id=device.config_subentry_id,
-                    configuration_url=device.configuration_url,
-                    connections=device.connections,
-                    disabled_by=device.disabled_by,
-                    entry_type=device.entry_type,
-                    hw_version=device.hw_version,
-                    identifiers=device.identifiers,
-                    manufacturer=device.manufacturer,
-                    model=device.model,
-                    model_id=device.model_id,
-                    name=device.name,
-                    serial_number=device.serial_number,
-                    sw_version=device.sw_version,
-                    via_device_id=device.via_device_id,
-                )
-                device_id_map[device.id] = restored_device.id
-                dev_reg.async_update_device(
-                    restored_device.id,
-                    area_id=device.area_id,
-                    name_by_user=device.name_by_user,
-                    labels=device.labels,
-                )
-            for entry in entity_entries:
-                restored_entity = ent_reg.async_get_or_create(
-                    entry.domain,
-                    entry.platform,
-                    entry.unique_id,
-                    suggested_object_id=entry.entity_id.split(".", 1)[-1],
-                    capabilities=entry.capabilities,
-                    config_entry=reconfigure_entry,
-                    config_subentry_id=entry.config_subentry_id,
-                    device_id=(
-                        device_id_map[entry.device_id]
-                        if entry.device_id is not None
-                        else None
-                    ),
-                    disabled_by=entry.disabled_by,
-                    entity_category=entry.entity_category,
-                    hidden_by=entry.hidden_by,
-                    has_entity_name=entry.has_entity_name,
-                    original_device_class=entry.original_device_class,
-                    original_icon=entry.original_icon,
-                    original_name=entry.original_name,
-                    supported_features=entry.supported_features,
-                    translation_key=entry.translation_key,
-                    unit_of_measurement=entry.unit_of_measurement,
-                )
-                ent_reg.async_update_entity(
-                    restored_entity.entity_id,
-                    aliases=entry.aliases,
-                    area_id=entry.area_id,
-                    categories=entry.categories,
-                    disabled_by=entry.disabled_by,
-                    hidden_by=entry.hidden_by,
-                    icon=entry.icon,
-                    labels=entry.labels,
-                    name=entry.name,
-                )
-                for domain, options in entry.options.items():
-                    ent_reg.async_update_entity_options(
-                        restored_entity.entity_id,
-                        domain,
-                        options,
-                    )
+            self._restore_registry_snapshot(
+                reconfigure_entry,
+                entity_entries,
+                device_entries,
+            )
         rollback_error: HomeAssistantError | None = None
         for entry in attempted_entries:
             try:

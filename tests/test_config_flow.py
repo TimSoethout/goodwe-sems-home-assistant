@@ -1106,18 +1106,22 @@ async def test_reconfigure_rolls_back_when_post_clear_reload_returns_false(
         {"custom": "preserved"},
     )
     dev_reg = dr.async_get(hass)
+    parent_device = dev_reg.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "rollback-parent")},
+        name="Customized rollback parent",
+    )
     device_entry = dev_reg.async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, "rollback-device")},
         name="Customized rollback device",
+        via_device_id=parent_device.id,
     )
 
     async def reload_sequence(entry_id: str) -> bool:
         nonlocal reload_attempts
         reload_attempts += 1
-        if reload_attempts == 2:
-            return False
-        return True
+        return False
 
     result = await entry.start_reconfigure_flow(hass)
     with (
@@ -1135,7 +1139,7 @@ async def test_reconfigure_rolls_back_when_post_clear_reload_returns_false(
         ),
         pytest.raises(
             HomeAssistantError,
-            match="reload failed after registry clear",
+            match="reload failed",
         ),
     ):
         await hass.config_entries.flow.async_configure(
@@ -1155,8 +1159,13 @@ async def test_reconfigure_rolls_back_when_post_clear_reload_returns_false(
     assert restored_entity.icon == "mdi:backup"
     assert restored_entity.options["sensor"]["custom"] == "preserved"
     restored_devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
-    assert len(restored_devices) == 1
-    assert restored_devices[0].identifiers == device_entry.identifiers
+    assert len(restored_devices) == 2
+    restored_child = next(
+        device
+        for device in restored_devices
+        if (DOMAIN, "rollback-device") in device.identifiers
+    )
+    assert restored_child.via_device_id is not None
 
 
 async def test_reconfigure_reports_failed_compensation_reload(

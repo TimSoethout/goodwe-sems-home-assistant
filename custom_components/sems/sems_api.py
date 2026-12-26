@@ -623,6 +623,11 @@ class SemsApi:
             self._new_token = None
             self._web_token = None
             self._auth_rejections = 0
+            self._last_login_rejection_code = None
+            self._saw_credential_rejection = False
+            self._session_failure_logged = False
+            self._cooldown_until = 0.0
+            self._cooldown_strikes = 0
 
     def test_authentication(self) -> bool:
         """Test if we can authenticate with the host."""
