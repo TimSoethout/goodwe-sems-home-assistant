@@ -208,6 +208,22 @@ class EvChargerRecord:
     def as_dict(self) -> dict[str, Any]:
         return dict(self.payload)
 
+    def detail_boolean(self, key: str) -> bool | None:
+        """Return a detail value as a boolean when its representation is known."""
+        value = self.detail.get(key)
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int | float) and value in (0, 1):
+            return bool(value)
+        if not isinstance(value, str):
+            return None
+        normalized = value.strip().casefold()
+        if normalized in ("1", "true", "on", "yes"):
+            return True
+        if normalized in ("0", "false", "off", "no"):
+            return False
+        return None
+
 
 @dataclass(frozen=True, slots=True)
 class SemsData:

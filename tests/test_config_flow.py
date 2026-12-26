@@ -432,6 +432,50 @@ async def test_login_fallback_transport_exhaustion_cannot_connect(
     mock_close.assert_called_once()
 
 
+async def test_login_fallback_mixed_rejection_is_invalid_auth(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+) -> None:
+    """A credential rejection wins over other login transports failing."""
+    del enable_custom_integrations
+    result = await _init_flow(hass)
+
+    def reject_credentials(api, _username, _password):
+        api._saw_credential_rejection = True
+        return None
+
+    with (
+        patch.object(
+            SemsApi,
+            "_get_web_login_token",
+            side_effect=requests.ConnectionError("offline"),
+        ),
+        patch.object(
+            SemsApi,
+            "_get_new_login_token",
+            side_effect=requests.ConnectionError("offline"),
+        ),
+        patch.object(
+            SemsApi,
+            "_get_legacy_login_token",
+            autospec=True,
+            side_effect=reject_credentials,
+        ),
+        patch.object(SemsApi, "close") as mock_close,
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: MOCK_USERNAME,
+                CONF_PASSWORD: "wrong",
+            },
+        )
+
+    assert result["type"] == FlowResultType.FORM
+    assert result["errors"] == {"base": "invalid_auth"}
+    mock_close.assert_called_once()
+
+
 async def test_no_stations_found_shows_error(
     hass: HomeAssistant,
     enable_custom_integrations: None,
@@ -773,6 +817,78 @@ async def test_reconfigure_station_change_clears_old_registry(
     assert result["type"] == FlowResultType.ABORT
     assert ent_reg.async_get(entity_entry.entity_id) is None
     assert dr.async_entries_for_config_entry(dev_reg, entry.entry_id) == []
+
+
+async def test_reconfigure_station_change_preserves_registry_on_reload_failure(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    mock_setup_entry,
+) -> None:
+    """A failed sibling reload preserves the original station registry."""
+    del enable_custom_integrations
+    new_station_id = "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee"
+    sibling = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_2,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_2,
+        },
+    )
+    sibling.add_to_hass(hass)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_1,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+    ent_reg = er.async_get(hass)
+    entity_entry = ent_reg.async_get_or_create(
+        Platform.SENSOR,
+        DOMAIN,
+        "old-station-sensor",
+        config_entry=entry,
+    )
+    dev_reg = dr.async_get(hass)
+    dev_reg.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "old-station-device")},
+    )
+
+    result = await entry.start_reconfigure_flow(hass)
+    with (
+        patch.object(SemsApi, "test_authentication", return_value=True),
+        patch.object(
+            SemsApi,
+            "getPowerStationIds",
+            return_value=[new_station_id],
+        ),
+        patch.object(SemsApi, "close"),
+        patch.object(
+            hass.config_entries,
+            "async_schedule_reload",
+            side_effect=RuntimeError("reload failed"),
+        ),
+        pytest.raises(RuntimeError, match="reload failed"),
+    ):
+        await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "new@example.com",
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: new_station_id,
+            },
+        )
+
+    assert entry.unique_id == MOCK_STATION_ID_1
+    assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
+    assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
+    assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
 
 
 async def test_reconfigure_rejects_station_not_in_account(

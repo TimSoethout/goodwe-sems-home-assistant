@@ -311,12 +311,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         for entry in old_entries:
                             await _async_release_api(self.hass, entry)
 
-                        if station_id != current_station_id:
-                            ent_reg = er.async_get(self.hass)
-                            ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
-                            dev_reg = dr.async_get(self.hass)
-                            dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
-
                         for entry in old_entries:
                             if entry.entry_id == reconfigure_entry.entry_id:
                                 continue
@@ -347,6 +341,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         self.hass.config_entries.async_schedule_reload(
                             reconfigure_entry.entry_id
                         )
+                        if station_id != current_station_id:
+                            ent_reg = er.async_get(self.hass)
+                            ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
+                            dev_reg = dr.async_get(self.hass)
+                            dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
                         return result
         return self.async_show_form(
             step_id="reconfigure",

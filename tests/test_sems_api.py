@@ -498,6 +498,34 @@ class TestSemsApi:
         ):
             self.api.test_authentication()
 
+    def test_authentication_prefers_credential_rejection_over_partial_transport(
+        self,
+    ):
+        """A confirmed rejection wins over other login transports failing."""
+
+        def reject_credentials(_username, _password):
+            self.api._saw_credential_rejection = True
+            return None
+
+        with (
+            patch.object(
+                self.api,
+                "_get_web_login_token",
+                side_effect=requests.ConnectionError("offline"),
+            ),
+            patch.object(
+                self.api,
+                "_get_new_login_token",
+                side_effect=requests.ConnectionError("offline"),
+            ),
+            patch.object(
+                self.api,
+                "_get_legacy_login_token",
+                side_effect=reject_credentials,
+            ),
+        ):
+            assert self.api.test_authentication() is False
+
     def test_web_station_statistics_parses_only_finite_values(self):
         """Test station statistics parsing ignores malformed values."""
         with patch.object(
@@ -4080,7 +4108,7 @@ class TestSemsApi:
     def test_try_web_change_status_handles_out_of_retries(
         self, mock_functions, mock_set_parameters
     ):
-        succeeded, discovered = self.api._try_web_change_status(
+        attempt = self.api._try_web_change_status(
             "inverter123",
             "station123",
             "Inverter",
@@ -4089,8 +4117,9 @@ class TestSemsApi:
             2,
         )
 
-        assert succeeded is False
-        assert discovered is True
+        assert attempt.succeeded is False
+        assert attempt.action_discovered is True
+        assert isinstance(attempt.failure, OutOfRetries)
         mock_functions.assert_called_once()
         mock_set_parameters.assert_called_once()
 
@@ -4100,7 +4129,7 @@ class TestSemsApi:
     ):
         with pytest.raises(
             HomeAssistantError,
-            match=r"SEMS\+ Web control was rejected",
+            match=r"control request failed after retries",
         ):
             self.api.change_status(
                 "inverter123",
@@ -4110,6 +4139,64 @@ class TestSemsApi:
             )
 
         assert mock_functions.call_count == 1
+
+    @pytest.mark.parametrize(
+        ("error", "message"),
+        [
+            (SemsConnectionError("offline"), "temporarily unreachable"),
+            (SemsRateLimitedError(9), "retry after 9 seconds"),
+        ],
+    )
+    @patch.object(SemsApi, "getInverterControlFunctions")
+    def test_change_status_reports_transient_discovery_error(
+        self,
+        mock_functions,
+        error: HomeAssistantError,
+        message: str,
+    ):
+        """Transient control discovery failures retain actionable context."""
+        mock_functions.side_effect = error
+
+        with pytest.raises(HomeAssistantError, match=message):
+            self.api.change_status(
+                "inverter123",
+                2,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+    @patch.object(SemsApi, "setDeviceFunctionParameters", side_effect=OutOfRetries)
+    @patch.object(
+        SemsApi,
+        "getInverterControlFunctions",
+        return_value={
+            "functions": [
+                {
+                    "translateKey": "shutdown",
+                    "address": "40331",
+                    "id": "function123",
+                    "controlAttr": '[{"transKey":"shutdown","value":"2"}]',
+                }
+            ]
+        },
+    )
+    def test_change_status_reports_transient_write_error(
+        self, mock_functions, mock_set_parameters
+    ):
+        """A failed control write is not reported as missing permission."""
+        with pytest.raises(
+            HomeAssistantError,
+            match="control request failed after retries",
+        ):
+            self.api.change_status(
+                "inverter123",
+                2,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        mock_functions.assert_called_once()
+        mock_set_parameters.assert_called_once()
 
     @patch.object(SemsApi, "getInverterControlFunctions")
     def test_change_status_rejects_unsupported_web_status(self, mock_functions):

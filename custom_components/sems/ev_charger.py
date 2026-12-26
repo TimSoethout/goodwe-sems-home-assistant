@@ -583,8 +583,7 @@ class EvChargerConfigSwitch(_EvChargerEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
-        value = self._charger.detail.get(self._field)
-        return None if value is None else bool(value)
+        return self._charger.detail_boolean(self._field)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._async_command(

@@ -34,6 +34,7 @@ from custom_components.sems.models import EvChargerRecord
 from custom_components.sems.sems_api import (
     OutOfRetries,
     SemsApi,
+    SemsConnectionError,
     SemsPermissionError,
 )
 
@@ -607,6 +608,21 @@ def test_ev_charger_entities_handle_missing_and_invalid_values():
     assert (number.native_min_value, number.native_max_value) == (4.2, 22.0)
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("0", False), ("false", False), ("1", True), ("true", True), ("?", None)],
+)
+def test_ev_charger_config_switch_normalizes_api_booleans(
+    value: str, expected: bool | None
+) -> None:
+    """Config switches do not rely on truthiness for API strings."""
+    coordinator = _coordinator({"detail": {"phaseSwitch": value}})
+
+    assert EvChargerConfigSwitch(
+        coordinator, CHARGER_SN, "phaseSwitch"
+    ).is_on is expected
+
+
 def test_ev_charger_percentage_factor_uses_unit_of_ratio():
     """Dynamic percentage factors use the ratio unit enum."""
     coordinator = _coordinator({"factors": {"battery": {"value": 42, "unit": "%"}}})
@@ -789,7 +805,11 @@ def test_ev_charger_session_energy_has_no_state_class():
 
 @pytest.mark.parametrize(
     "error",
-    [OutOfRetries("down"), SemsPermissionError("getWebStationFlow", "denied")],
+    [
+        OutOfRetries("down"),
+        SemsConnectionError("offline"),
+        SemsPermissionError("getWebStationFlow", "denied"),
+    ],
 )
 @patch.object(SemsApi, "_get_web_energy_statistics", return_value=None)
 def test_get_web_data_marks_flow_unavailable(mock_statistics, error):

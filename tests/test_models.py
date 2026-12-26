@@ -111,6 +111,37 @@ def test_ev_charger_record_normalizes_optional_payload_sections() -> None:
     assert charger.charging_power == 7200
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (False, False),
+        (True, True),
+        (0, False),
+        (1, True),
+        (0.0, False),
+        (1.0, True),
+        (" 0 ", False),
+        ("false", False),
+        ("OFF", False),
+        ("1", True),
+        ("true", True),
+        ("on", True),
+        ("unknown", None),
+        (2, None),
+        (None, None),
+    ],
+)
+def test_ev_charger_record_normalizes_detail_booleans(
+    value: object, expected: bool | None
+) -> None:
+    """Known API boolean representations use explicit values."""
+    charger = EvChargerRecord.from_payload(
+        "EV1", {"detail": {"phaseSwitch": value}}
+    )
+
+    assert charger.detail_boolean("phaseSwitch") is expected
+
+
 def test_sems_data_adapts_plain_payloads_and_resolves_sensor_values() -> None:
     data = SemsData(
         inverters={

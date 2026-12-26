@@ -1299,7 +1299,7 @@ class SemsApi:
                 self._preferred_login_mode = login_mode
                 return token
 
-        if transport_failed:
+        if transport_failed and not self._saw_credential_rejection:
             raise SemsConnectionError("SEMS login transport failed")
 
         _LOGGER.warning(
@@ -1955,7 +1955,12 @@ class SemsApi:
                 ),
                 False,
             )
-        except (OutOfRetries, SemsRateLimitedError, SemsPermissionError) as err:
+        except (
+            OutOfRetries,
+            SemsConnectionError,
+            SemsRateLimitedError,
+            SemsPermissionError,
+        ) as err:
             _LOGGER.debug("SEMS station flow unavailable (%s)", type(err).__name__)
             return {}, True
 
@@ -3735,7 +3740,7 @@ class SemsApi:
         function_name: str,
         renew_token: bool,
         max_token_retries: int,
-    ) -> tuple[bool, bool]:
+    ) -> _ControlCommandAttempt:
         """Try one discovered command and report whether valid metadata existed."""
         try:
             function_menus = self.getInverterControlFunctions(
@@ -3748,14 +3753,24 @@ class SemsApi:
             SemsConnectionError,
             SemsPermissionError,
             SemsRateLimitedError,
-        ):
-            function_menus = {}
+        ) as err:
+            return _ControlCommandAttempt(
+                succeeded=False,
+                action_discovered=False,
+                failure=err,
+            )
         function = self._find_control_function(function_menus, function_name)
         if function is None:
-            return False, False
+            return _ControlCommandAttempt(
+                succeeded=False,
+                action_discovered=False,
+            )
         parsed = self._parse_control_attributes(function, function_name)
         if parsed is None:
-            return False, False
+            return _ControlCommandAttempt(
+                succeeded=False,
+                action_discovered=False,
+            )
         address, function_id, value, log_name, log_action = parsed
         _LOGGER.debug(
             "SEMS+ Web inverter command for %s: %s -> %s (address %s, value %s)",
@@ -3777,9 +3792,21 @@ class SemsApi:
                 maxTokenRetries=max_token_retries,
                 virtual_sn=inverter_sn,
             )
-        except OutOfRetries:
-            succeeded = False
-        return succeeded, True
+        except (
+            OutOfRetries,
+            SemsConnectionError,
+            SemsPermissionError,
+            SemsRateLimitedError,
+        ) as err:
+            return _ControlCommandAttempt(
+                succeeded=False,
+                action_discovered=True,
+                failure=err,
+            )
+        return _ControlCommandAttempt(
+            succeeded=succeeded,
+            action_discovered=True,
+        )
 
     def change_status(
         self,
@@ -3814,7 +3841,7 @@ class SemsApi:
                 "unsupported inverter status command"
             )
 
-        web_succeeded, restart_action_discovered = self._try_web_change_status(
+        attempt = self._try_web_change_status(
             inverterSn,
             plant_id,
             device_name,
@@ -3822,11 +3849,12 @@ class SemsApi:
             renewToken,
             maxTokenRetries,
         )
-        if web_succeeded:
+        if attempt.succeeded:
             return
-        if web_status == "1" and not restart_action_discovered:
+        failure = attempt.failure
+        if web_status == "1" and not attempt.action_discovered:
             _LOGGER.warning("SEMS+ Web restart command unavailable; trying Start up")
-            start_succeeded, _ = self._try_web_change_status(
+            start_attempt = self._try_web_change_status(
                 inverterSn,
                 plant_id,
                 device_name,
@@ -3834,22 +3862,48 @@ class SemsApi:
                 renewToken,
                 maxTokenRetries,
             )
-            if start_succeeded:
+            if start_attempt.succeeded:
                 return
+            if start_attempt.failure is not None:
+                failure = start_attempt.failure
 
         action = {"2": "stop", "4": "start"}.get(web_status, "control")
         device = redact_value(device_name)
         serial = redact_value(inverterSn)
         station = redact_value(plant_id)
-        message = (
-            f"Unable to {action} inverter {device} "
-            f"(serial {serial}) at station {station}. "
-            "SEMS+ Web control was rejected. Verify that the GoodWe account "
-            "has remote-control permission and re-register the integration "
-            "with that account."
-        )
+        if failure is not None and not isinstance(failure, SemsPermissionError):
+            if isinstance(failure, SemsRateLimitedError):
+                reason = (
+                    "SEMS temporarily rate-limited the control request; "
+                    f"retry after {failure.retry_after} seconds"
+                )
+            elif isinstance(failure, SemsConnectionError):
+                reason = "SEMS was temporarily unreachable during the control request"
+            else:
+                reason = "the control request failed after retries"
+            message = (
+                f"Unable to {action} inverter {device} "
+                f"(serial {serial}) at station {station}: {reason}."
+            )
+        else:
+            message = (
+                f"Unable to {action} inverter {device} "
+                f"(serial {serial}) at station {station}. "
+                "SEMS+ Web control was rejected. Verify that the GoodWe account "
+                "has remote-control permission and re-register the integration "
+                "with that account."
+            )
         _LOGGER.error("%s", message)
         raise exceptions.HomeAssistantError(message)
+
+
+@dataclass(frozen=True, slots=True)
+class _ControlCommandAttempt:
+    """Outcome from one discovered inverter control attempt."""
+
+    succeeded: bool
+    action_discovered: bool
+    failure: exceptions.HomeAssistantError | None = None
 
 
 class OutOfRetries(exceptions.HomeAssistantError):
