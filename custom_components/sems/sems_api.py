@@ -1391,7 +1391,10 @@ class SemsApi:
                 if (
                     isinstance(exception, requests.HTTPError)
                     and exception.response is not None
-                    and exception.response.status_code >= 500
+                    and (
+                        exception.response.status_code == 408
+                        or exception.response.status_code >= 500
+                    )
                 ):
                     raise SemsConnectionError(
                         f"{operation_name} transport failed"

@@ -820,7 +820,7 @@ async def test_reconfigure_username_release_removes_old_shared_client(
         patch.object(
             SemsApi,
             "getPowerStationIds",
-            return_value=[MOCK_STATION_ID_1],
+            return_value=[MOCK_STATION_ID_1, MOCK_STATION_ID_2],
         ),
         patch("custom_components.sems.async_setup_entry", return_value=None),
         patch.object(SemsApi, "close") as mock_close,

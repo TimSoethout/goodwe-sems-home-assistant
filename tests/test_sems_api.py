@@ -4400,10 +4400,13 @@ class TestSemsApi:
             ]
         },
     )
-    def test_change_status_reports_http_server_failure(self, mock_functions):
-        """A control HTTP 503 remains a retryable connectivity failure."""
+    @pytest.mark.parametrize("status_code", [408, 503])
+    def test_change_status_reports_http_server_failure(
+        self, mock_functions, status_code
+    ):
+        """A control HTTP timeout or server error remains retryable."""
         response = requests.Response()
-        response.status_code = 503
+        response.status_code = status_code
         response.url = "https://sems.example/api/control"
         with (
             patch.object(

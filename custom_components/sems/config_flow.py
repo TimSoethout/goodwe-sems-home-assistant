@@ -59,6 +59,31 @@ def _account_entries(hass: HomeAssistant, username: str) -> list[SemsConfigEntry
     ]
 
 
+@callback
+def _reconfigure_account_entries(
+    hass: HomeAssistant,
+    reconfigure_entry: SemsConfigEntry,
+    current_username: str,
+    username: str,
+    station_ids: list[str],
+) -> list[SemsConfigEntry]:
+    """Return entries that belong to either side of the reconfigured account."""
+    allowed_stations = set(station_ids)
+    old_entries = [
+        entry
+        for entry in _account_entries(hass, current_username)
+        if entry.entry_id == reconfigure_entry.entry_id
+        or entry.data.get(CONF_STATION_ID) in allowed_stations
+    ]
+    seen = set()
+    entries: list[SemsConfigEntry] = []
+    for entry in (*old_entries, *_account_entries(hass, username)):
+        if entry.entry_id not in seen:
+            entries.append(entry)
+            seen.add(entry.entry_id)
+    return entries
+
+
 def _normalize_station_ids(raw: Any) -> list[str]:
     """Normalize a getPowerStationIds result to a list of station ID strings."""
     if isinstance(raw, str) and raw:
@@ -285,6 +310,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             (entry, dict(entry.data), entry.title, entry.unique_id)
             for entry in account_entries
         ]
+        scheduled_entries: list[config_entries.ConfigEntry] = []
         try:
             for entry in account_entries:
                 if entry.entry_id == reconfigure_entry.entry_id:
@@ -311,6 +337,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
             for entry in account_entries:
                 self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                scheduled_entries.append(entry)
         except Exception:
             for rollback_entry, old_data, old_title, old_unique_id in old_entry_states:
                 self.hass.config_entries.async_update_entry(
@@ -319,6 +346,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     title=old_title,
                     unique_id=old_unique_id,
                 )
+            for entry in scheduled_entries:
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
             raise
         return result
 
@@ -357,11 +386,17 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     if duplicate:
                         errors["base"] = "station_already_configured"
                     else:
-                        old_entries = _account_entries(self.hass, current_username)
+                        account_entries = _reconfigure_account_entries(
+                            self.hass,
+                            reconfigure_entry,
+                            current_username,
+                            username,
+                            station_ids,
+                        )
 
                         result = self._commit_reconfigure(
                             reconfigure_entry,
-                            old_entries,
+                            account_entries,
                             username,
                             password,
                             station_id,
