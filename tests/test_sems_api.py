@@ -517,6 +517,30 @@ class TestSemsApi:
         ):
             assert self.api.test_authentication() is False
 
+    def test_authentication_credential_rejection_preempts_transport_outage(self):
+        """A parsed credential rejection wins over a fallback transport outage."""
+        def reject_web_login(_username, _password):
+            self.api._extract_login_token(
+                {"code": "1001", "msg": "invalid", "data": {}},
+                "web",
+                "SEMS+ Web login API call",
+            )
+            return None
+
+        with (
+            patch.object(
+                self.api,
+                "_get_web_login_token",
+                side_effect=reject_web_login,
+            ),
+            patch.object(
+                self.api,
+                "getLoginToken",
+                side_effect=SemsConnectionError("offline"),
+            ),
+        ):
+            assert self.api.test_authentication() is False
+
     def test_authentication_preserves_web_rejection_across_fallback_outage(self):
         """A Web credential rejection survives later login transports failing."""
 
