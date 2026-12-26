@@ -77,7 +77,10 @@ def _acquire_shared_api(hass: HomeAssistant, entry: ConfigEntry) -> _SharedApi:
         )
     else:
         # The most recently set up entry carries the newest password.
-        shared.api.update_credentials(entry.data[CONF_PASSWORD])
+        shared.api.update_credentials(
+            entry.data[CONF_PASSWORD],
+            entry.data[CONF_USERNAME],
+        )
     shared.entry_ids.add(entry.entry_id)
     return shared
 

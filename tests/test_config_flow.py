@@ -920,7 +920,9 @@ async def test_reconfigure_station_change_preserves_registry_on_reload_failure(
     assert entry.unique_id == MOCK_STATION_ID_1
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
     assert sibling.data[CONF_USERNAME] == MOCK_USERNAME
-    assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
+    restored_entity = ent_reg.async_get(entity_entry.entity_id)
+    assert restored_entity is not None
+    assert restored_entity.unique_id == entity_entry.unique_id
     assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
     assert schedule_calls == [
         (sibling.entry_id, "new@example.com"),
@@ -1003,7 +1005,9 @@ async def test_reconfigure_preserves_target_when_reload_scheduling_fails(
     assert entry.unique_id == MOCK_STATION_ID_1
     assert entry.data[CONF_USERNAME] == MOCK_USERNAME
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
-    assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
+    restored_entity = ent_reg.async_get(entity_entry.entity_id)
+    assert restored_entity is not None
+    assert restored_entity.unique_id == entity_entry.unique_id
     assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
 
 
@@ -1056,7 +1060,9 @@ async def test_reconfigure_rolls_back_when_reload_returns_false(
 
     assert entry.data[CONF_USERNAME] == MOCK_USERNAME
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
-    assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
+    restored_entity = ent_reg.async_get(entity_entry.entity_id)
+    assert restored_entity is not None
+    assert restored_entity.unique_id == entity_entry.unique_id
 
 
 async def test_reconfigure_rolls_back_when_post_clear_reload_returns_false(

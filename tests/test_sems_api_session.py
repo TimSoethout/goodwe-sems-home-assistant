@@ -359,6 +359,9 @@ def test_update_credentials_drops_tokens() -> None:
     assert api._auth_rejections == 0
     assert api._password == "new_password"
 
+    api.update_credentials("another_password", "Other@example.com")
+    assert api._username == "Other@example.com"
+
 
 def test_client_uses_one_session(requests_mock) -> None:
     """All requests go through the client's session, which close() closes."""

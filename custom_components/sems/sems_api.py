@@ -605,11 +605,19 @@ class SemsApi:
         """Close the HTTP session."""
         self._session.close()
 
-    def update_credentials(self, password: str) -> None:
-        """Use a new password, dropping tokens obtained with the old one."""
+    def update_credentials(
+        self,
+        password: str,
+        username: str | None = None,
+    ) -> None:
+        """Use a new username/password, dropping tokens obtained with the old one."""
         with self._auth_lock:
-            if password == self._password:
+            if password == self._password and (
+                username is None or username == self._username
+            ):
                 return
+            if username is not None:
+                self._username = username
             self._password = password
             self._token = None
             self._new_token = None
@@ -1979,10 +1987,11 @@ class SemsApi:
             if not flow:
                 return {}, True
             return flow, False
+        except SemsRateLimitedError:
+            raise
         except (
             OutOfRetries,
             SemsConnectionError,
-            SemsRateLimitedError,
             SemsPermissionError,
         ) as err:
             _LOGGER.debug("SEMS station flow unavailable (%s)", type(err).__name__)

@@ -1197,6 +1197,18 @@ class TestSemsApi:
                 self.api._fetch_optional_station_flow("station", False, 2) == expected
             )
 
+    def test_optional_station_flow_propagates_rate_limit(self):
+        """Station-flow rate limits remain coordinator-retryable."""
+        with (
+            patch.object(
+                SemsApi,
+                "getWebStationFlow",
+                side_effect=SemsRateLimitedError(9),
+            ),
+            pytest.raises(SemsRateLimitedError),
+        ):
+            self.api._fetch_optional_station_flow("station", False, 2)
+
     @pytest.mark.parametrize("status_code", [408, 503])
     def test_station_flow_http_transport_error_is_connection_error(self, status_code):
         """Optional station flow HTTP outages propagate as connection errors."""
