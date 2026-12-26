@@ -887,6 +887,7 @@ async def test_reconfigure_station_change_preserves_registry_on_reload_failure(
 
     assert entry.unique_id == MOCK_STATION_ID_1
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
+    assert sibling.data[CONF_USERNAME] == MOCK_USERNAME
     assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
     assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
 
@@ -922,6 +923,13 @@ async def test_reconfigure_preserves_target_when_reload_scheduling_fails(
     )
 
     result = await entry.start_reconfigure_flow(hass)
+
+    def fail_reload_after_commit(entry_id: str) -> None:
+        assert entry_id == entry.entry_id
+        assert entry.data[CONF_USERNAME] == "new@example.com"
+        assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_2
+        raise RuntimeError("target reload failed")
+
     with (
         patch.object(SemsApi, "test_authentication", return_value=True),
         patch.object(
@@ -933,7 +941,7 @@ async def test_reconfigure_preserves_target_when_reload_scheduling_fails(
         patch.object(
             hass.config_entries,
             "async_schedule_reload",
-            side_effect=RuntimeError("target reload failed"),
+            side_effect=fail_reload_after_commit,
         ),
         pytest.raises(RuntimeError, match="target reload failed"),
     ):

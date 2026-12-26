@@ -272,6 +272,56 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if api is not None:
                 await self.hass.async_add_executor_job(api.close)
 
+    def _commit_reconfigure(
+        self,
+        reconfigure_entry: config_entries.ConfigEntry,
+        account_entries: list[config_entries.ConfigEntry],
+        username: str,
+        password: str,
+        station_id: str,
+    ) -> config_entries.ConfigFlowResult:
+        """Commit account-entry reconfiguration and roll back on failure."""
+        old_entry_states = [
+            (entry, dict(entry.data), entry.title, entry.unique_id)
+            for entry in account_entries
+        ]
+        try:
+            for entry in account_entries:
+                if entry.entry_id == reconfigure_entry.entry_id:
+                    continue
+                self.hass.config_entries.async_update_entry(
+                    entry,
+                    data={
+                        **entry.data,
+                        CONF_USERNAME: username,
+                        CONF_PASSWORD: password,
+                    },
+                )
+            result = self.async_update_and_abort(
+                reconfigure_entry,
+                reason="reconfigure_successful",
+                title=f"Inverter {station_id}",
+                unique_id=station_id,
+                data={
+                    **reconfigure_entry.data,
+                    CONF_USERNAME: username,
+                    CONF_PASSWORD: password,
+                    CONF_STATION_ID: station_id,
+                },
+            )
+            for entry in account_entries:
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        except Exception:
+            for rollback_entry, old_data, old_title, old_unique_id in old_entry_states:
+                self.hass.config_entries.async_update_entry(
+                    rollback_entry,
+                    data=old_data,
+                    title=old_title,
+                    unique_id=old_unique_id,
+                )
+            raise
+        return result
+
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
@@ -311,35 +361,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         for entry in old_entries:
                             await _async_release_api(self.hass, entry)
 
-                        for entry in old_entries:
-                            if entry.entry_id == reconfigure_entry.entry_id:
-                                continue
-                            self.hass.config_entries.async_update_entry(
-                                entry,
-                                data={
-                                    **entry.data,
-                                    CONF_USERNAME: username,
-                                    CONF_PASSWORD: password,
-                                },
-                            )
-                            self.hass.config_entries.async_schedule_reload(
-                                entry.entry_id
-                            )
-
-                        self.hass.config_entries.async_schedule_reload(
-                            reconfigure_entry.entry_id
-                        )
-                        result = self.async_update_and_abort(
+                        result = self._commit_reconfigure(
                             reconfigure_entry,
-                            reason="reconfigure_successful",
-                            title=f"Inverter {station_id}",
-                            unique_id=station_id,
-                            data={
-                                **reconfigure_entry.data,
-                                CONF_USERNAME: username,
-                                CONF_PASSWORD: password,
-                                CONF_STATION_ID: station_id,
-                            },
+                            old_entries,
+                            username,
+                            password,
+                            station_id,
                         )
                         if station_id != current_station_id:
                             ent_reg = er.async_get(self.hass)
