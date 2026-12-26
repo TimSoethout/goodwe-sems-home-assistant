@@ -902,6 +902,7 @@ async def test_reconfigure_station_change_preserves_registry_on_reload_failure(
         (sibling.entry_id, "new@example.com"),
         (entry.entry_id, "new@example.com"),
         (sibling.entry_id, MOCK_USERNAME),
+        (entry.entry_id, MOCK_USERNAME),
     ]
 
 
@@ -937,11 +938,19 @@ async def test_reconfigure_preserves_target_when_reload_scheduling_fails(
 
     result = await entry.start_reconfigure_flow(hass)
 
+    target_reload_attempts = 0
+
     async def fail_reload_after_commit(entry_id: str) -> bool:
+        nonlocal target_reload_attempts
+        target_reload_attempts += 1
         assert entry_id == entry.entry_id
-        assert entry.data[CONF_USERNAME] == "new@example.com"
-        assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_2
-        raise RuntimeError("target reload failed")
+        if target_reload_attempts == 1:
+            assert entry.data[CONF_USERNAME] == "new@example.com"
+            assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_2
+            raise RuntimeError("target reload failed")
+        assert entry.data[CONF_USERNAME] == MOCK_USERNAME
+        assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
+        return True
 
     with (
         patch.object(SemsApi, "test_authentication", return_value=True),
@@ -1024,6 +1033,61 @@ async def test_reconfigure_rolls_back_when_reload_returns_false(
     assert entry.data[CONF_USERNAME] == MOCK_USERNAME
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
     assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
+
+
+async def test_reconfigure_reports_failed_compensation_reload(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    mock_setup_entry,
+) -> None:
+    """A failed rollback reload is surfaced instead of hidden."""
+    del enable_custom_integrations
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_1,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+    reload_attempts = 0
+
+    async def reload_then_fail(entry_id: str) -> bool:
+        nonlocal reload_attempts
+        reload_attempts += 1
+        if reload_attempts == 1:
+            raise RuntimeError("new reload failed")
+        raise RuntimeError("rollback reload failed")
+
+    result = await entry.start_reconfigure_flow(hass)
+    with (
+        patch.object(SemsApi, "test_authentication", return_value=True),
+        patch.object(
+            SemsApi,
+            "getPowerStationIds",
+            return_value=[MOCK_STATION_ID_2],
+        ),
+        patch.object(SemsApi, "close"),
+        patch.object(
+            hass.config_entries,
+            "async_reload",
+            side_effect=reload_then_fail,
+        ),
+        pytest.raises(HomeAssistantError, match="Rollback reload failed"),
+    ):
+        await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "new@example.com",
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_2,
+            },
+        )
+
+    assert entry.data[CONF_USERNAME] == MOCK_USERNAME
+    assert reload_attempts == 2
 
 
 async def test_reconfigure_moves_only_stations_owned_by_new_account(

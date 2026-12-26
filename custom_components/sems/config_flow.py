@@ -310,7 +310,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             (entry, dict(entry.data), entry.title, entry.unique_id)
             for entry in account_entries
         ]
-        reloaded_entries: list[config_entries.ConfigEntry] = []
+        attempted_entries: list[config_entries.ConfigEntry] = []
         try:
             for entry in account_entries:
                 if entry.entry_id == reconfigure_entry.entry_id:
@@ -336,23 +336,54 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 },
             )
             for entry in account_entries:
+                attempted_entries.append(entry)
                 if not await self.hass.config_entries.async_reload(entry.entry_id):
                     raise HomeAssistantError(
                         f"Config entry reload failed for {entry.entry_id}"
                     )
-                reloaded_entries.append(entry)
-        except BaseException:
-            for rollback_entry, old_data, old_title, old_unique_id in old_entry_states:
-                self.hass.config_entries.async_update_entry(
-                    rollback_entry,
-                    data=old_data,
-                    title=old_title,
-                    unique_id=old_unique_id,
-                )
-            for entry in reloaded_entries:
-                await self.hass.config_entries.async_reload(entry.entry_id)
+        except BaseException as original_error:
+            rollback_error = await self._async_rollback_reconfigure(
+                old_entry_states,
+                attempted_entries,
+            )
+            if rollback_error is not None:
+                raise rollback_error from original_error
             raise
         return result
+
+    async def _async_rollback_reconfigure(
+        self,
+        old_entry_states: list[
+            tuple[
+                config_entries.ConfigEntry,
+                dict[str, Any],
+                str,
+                str | None,
+            ]
+        ],
+        attempted_entries: list[config_entries.ConfigEntry],
+    ) -> HomeAssistantError | None:
+        """Restore entry state and reload entries attempted by reconfiguration."""
+        for rollback_entry, old_data, old_title, old_unique_id in old_entry_states:
+            self.hass.config_entries.async_update_entry(
+                rollback_entry,
+                data=old_data,
+                title=old_title,
+                unique_id=old_unique_id,
+            )
+        rollback_error: HomeAssistantError | None = None
+        for entry in attempted_entries:
+            try:
+                if not await self.hass.config_entries.async_reload(entry.entry_id):
+                    rollback_error = HomeAssistantError(
+                        f"Rollback reload failed for {entry.entry_id}"
+                    )
+            except BaseException as err:
+                rollback_error = HomeAssistantError(
+                    f"Rollback reload failed for {entry.entry_id}"
+                )
+                rollback_error.__cause__ = err
+        return rollback_error
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None

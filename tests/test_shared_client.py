@@ -824,7 +824,9 @@ async def test_reconfigure_username_release_removes_old_shared_client(
         ),
         patch("custom_components.sems.async_setup_entry", return_value=None),
         patch.object(SemsApi, "close") as mock_close,
-        patch.object(hass.config_entries, "async_schedule_reload") as schedule_reload,
+        patch.object(
+            hass.config_entries, "async_reload", return_value=True
+        ) as reload_entry,
         patch.object(ConfigFlow, "async_update_reload_and_abort") as reload_helper,
     ):
         result = await hass.config_entries.flow.async_configure(
@@ -838,8 +840,8 @@ async def test_reconfigure_username_release_removes_old_shared_client(
         await hass.async_block_till_done()
         assert mock_close.call_count == 1
 
-    assert schedule_reload.call_count == 2
-    assert {call.args[0] for call in schedule_reload.call_args_list} == {
+    assert reload_entry.call_count == 2
+    assert {call.args[0] for call in reload_entry.call_args_list} == {
         entry_1.entry_id,
         entry_2.entry_id,
     }
@@ -868,6 +870,18 @@ async def test_reconfigure_rollback_keeps_loaded_shared_client(
     old_key = account_key(MOCK_USERNAME)
     shared = _shared_clients(hass)[old_key]
     result = await entry.start_reconfigure_flow(hass)
+    reload_attempts = 0
+
+    async def reload_with_rollback(entry_id: str) -> bool:
+        nonlocal reload_attempts
+        reload_attempts += 1
+        if reload_attempts == 1:
+            assert entry.data[CONF_USERNAME] == "new@example.com"
+            raise RuntimeError("reload failed")
+        assert entry.data[CONF_USERNAME] == MOCK_USERNAME
+        assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
+        return True
+
     with (
         patch.object(SemsApi, "test_authentication", return_value=True),
         patch.object(
@@ -878,8 +892,8 @@ async def test_reconfigure_rollback_keeps_loaded_shared_client(
         patch.object(SemsApi, "close") as mock_close,
         patch.object(
             hass.config_entries,
-            "async_schedule_reload",
-            side_effect=RuntimeError("reload failed"),
+            "async_reload",
+            side_effect=reload_with_rollback,
         ),
         pytest.raises(RuntimeError, match="reload failed"),
     ):
