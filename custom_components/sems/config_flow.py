@@ -326,6 +326,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                 entry.entry_id
                             )
 
+                        self.hass.config_entries.async_schedule_reload(
+                            reconfigure_entry.entry_id
+                        )
                         result = self.async_update_and_abort(
                             reconfigure_entry,
                             reason="reconfigure_successful",
@@ -337,9 +340,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                 CONF_PASSWORD: password,
                                 CONF_STATION_ID: station_id,
                             },
-                        )
-                        self.hass.config_entries.async_schedule_reload(
-                            reconfigure_entry.entry_id
                         )
                         if station_id != current_station_id:
                             ent_reg = er.async_get(self.hass)

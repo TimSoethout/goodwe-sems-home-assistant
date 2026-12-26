@@ -633,6 +633,7 @@ class SemsApi:
             if self._web_token is not None:
                 return True
 
+        web_credential_rejection = self._saw_credential_rejection
         try:
             self._token = self.getLoginToken(self._username, self._password)
         except (AttributeError, KeyError, TypeError, ValueError) as exception:
@@ -643,9 +644,13 @@ class SemsApi:
             raise SemsConnectionError(
                 "SEMS authentication response was invalid"
             ) from exception
+        except SemsConnectionError:
+            if web_credential_rejection:
+                return False
+            raise
         if self._token is not None:
             return True
-        if self._saw_credential_rejection:
+        if web_credential_rejection or self._saw_credential_rejection:
             return False
         raise SemsConnectionError("SEMS authentication failed to connect")
 
@@ -1275,6 +1280,7 @@ class SemsApi:
 
     def getLoginToken(self, userName: str, password: str) -> dict[str, Any] | None:
         """Get the login token for the SEMS API."""
+        self._saw_credential_rejection = False
         tried_login_modes: list[TokenType] = []
         transport_failed = False
         for login_mode in self._get_login_mode_order():
@@ -3852,7 +3858,11 @@ class SemsApi:
         if attempt.succeeded:
             return
         failure = attempt.failure
-        if web_status == "1" and not attempt.action_discovered:
+        if (
+            web_status == "1"
+            and not attempt.action_discovered
+            and attempt.failure is None
+        ):
             _LOGGER.warning("SEMS+ Web restart command unavailable; trying Start up")
             start_attempt = self._try_web_change_status(
                 inverterSn,

@@ -526,6 +526,80 @@ class TestSemsApi:
         ):
             assert self.api.test_authentication() is False
 
+    def test_authentication_preserves_web_rejection_across_fallback_outage(self):
+        """A Web credential rejection survives later login transports failing."""
+        web_calls = 0
+
+        def web_login(_username, _password):
+            nonlocal web_calls
+            web_calls += 1
+            if web_calls == 1:
+                self.api._saw_credential_rejection = True
+                return None
+            raise requests.ConnectionError("offline")
+
+        with (
+            patch.object(
+                self.api,
+                "_get_web_login_token",
+                side_effect=web_login,
+            ),
+            patch.object(
+                self.api,
+                "_get_new_login_token",
+                side_effect=requests.ConnectionError("offline"),
+            ),
+            patch.object(
+                self.api,
+                "_get_legacy_login_token",
+                side_effect=requests.ConnectionError("offline"),
+            ),
+        ):
+            assert self.api.test_authentication() is False
+
+    def test_login_rejection_does_not_leak_into_later_attempt(self):
+        """A prior mixed login result does not hide a later outage."""
+
+        def reject_credentials(_username, _password):
+            self.api._saw_credential_rejection = True
+            return None
+
+        with (
+            patch.object(
+                self.api,
+                "_get_new_login_token",
+                side_effect=reject_credentials,
+            ),
+            patch.object(
+                self.api,
+                "_get_legacy_login_token",
+                return_value={"token": "legacy-token"},
+            ),
+        ):
+            assert self.api.getLoginToken(
+                self.username, self.password
+            ) == {"token": "legacy-token"}
+
+        with (
+            patch.object(
+                self.api,
+                "_get_new_login_token",
+                side_effect=requests.ConnectionError("offline"),
+            ),
+            patch.object(
+                self.api,
+                "_get_legacy_login_token",
+                side_effect=requests.ConnectionError("offline"),
+            ),
+            patch.object(
+                self.api,
+                "_get_web_login_token",
+                side_effect=requests.ConnectionError("offline"),
+            ),
+            pytest.raises(SemsConnectionError),
+        ):
+            self.api.getLoginToken(self.username, self.password)
+
     def test_web_station_statistics_parses_only_finite_values(self):
         """Test station statistics parsing ignores malformed values."""
         with patch.object(
@@ -4196,6 +4270,70 @@ class TestSemsApi:
             )
 
         mock_functions.assert_called_once()
+        mock_set_parameters.assert_called_once()
+
+    @patch.object(SemsApi, "setDeviceFunctionParameters")
+    @patch.object(SemsApi, "getInverterControlFunctions")
+    def test_change_status_does_not_fallback_after_restart_transport_failure(
+        self, mock_functions, mock_set_parameters
+    ):
+        """A transient Restart discovery failure does not send Start up."""
+        mock_functions.side_effect = [
+            SemsConnectionError("offline"),
+            {
+                "functions": [
+                    {
+                        "translateKey": "start_up",
+                        "address": "40330",
+                        "id": "function123",
+                        "controlAttr": '[{"transKey":"start_up","value":"4"}]',
+                    }
+                ]
+            },
+        ]
+
+        with pytest.raises(HomeAssistantError, match="temporarily unreachable"):
+            self.api.change_status(
+                "inverter123",
+                1,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        mock_functions.assert_called_once()
+        mock_set_parameters.assert_not_called()
+
+    @patch.object(SemsApi, "setDeviceFunctionParameters", side_effect=OutOfRetries)
+    @patch.object(
+        SemsApi,
+        "getInverterControlFunctions",
+        side_effect=[
+            {},
+            {
+                "functions": [
+                    {
+                        "translateKey": "start_up",
+                        "address": "40330",
+                        "id": "function123",
+                        "controlAttr": '[{"transKey":"start_up","value":"4"}]',
+                    }
+                ]
+            },
+        ],
+    )
+    def test_change_status_reports_fallback_write_failure(
+        self, mock_functions, mock_set_parameters
+    ):
+        """A Start up fallback failure retains its retry failure."""
+        with pytest.raises(HomeAssistantError, match="failed after retries"):
+            self.api.change_status(
+                "inverter123",
+                1,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        assert mock_functions.call_count == 2
         mock_set_parameters.assert_called_once()
 
     @patch.object(SemsApi, "getInverterControlFunctions")

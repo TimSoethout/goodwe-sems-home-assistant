@@ -891,6 +891,68 @@ async def test_reconfigure_station_change_preserves_registry_on_reload_failure(
     assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
 
 
+async def test_reconfigure_preserves_target_when_reload_scheduling_fails(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    mock_setup_entry,
+) -> None:
+    """A target reload failure happens before entry or registry mutation."""
+    del enable_custom_integrations
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=MOCK_STATION_ID_1,
+        data={
+            CONF_USERNAME: MOCK_USERNAME,
+            CONF_PASSWORD: MOCK_PASSWORD,
+            CONF_STATION_ID: MOCK_STATION_ID_1,
+        },
+    )
+    entry.add_to_hass(hass)
+    ent_reg = er.async_get(hass)
+    entity_entry = ent_reg.async_get_or_create(
+        Platform.SENSOR,
+        DOMAIN,
+        "old-target-station-sensor",
+        config_entry=entry,
+    )
+    dev_reg = dr.async_get(hass)
+    dev_reg.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "old-target-station-device")},
+    )
+
+    result = await entry.start_reconfigure_flow(hass)
+    with (
+        patch.object(SemsApi, "test_authentication", return_value=True),
+        patch.object(
+            SemsApi,
+            "getPowerStationIds",
+            return_value=[MOCK_STATION_ID_2],
+        ),
+        patch.object(SemsApi, "close"),
+        patch.object(
+            hass.config_entries,
+            "async_schedule_reload",
+            side_effect=RuntimeError("target reload failed"),
+        ),
+        pytest.raises(RuntimeError, match="target reload failed"),
+    ):
+        await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "new@example.com",
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_2,
+            },
+        )
+
+    assert entry.unique_id == MOCK_STATION_ID_1
+    assert entry.data[CONF_USERNAME] == MOCK_USERNAME
+    assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
+    assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
+    assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
+
+
 async def test_reconfigure_rejects_station_not_in_account(
     hass: HomeAssistant,
     enable_custom_integrations: None,
