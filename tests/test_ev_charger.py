@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+import requests
 from homeassistant.components.sensor import SensorStateClass
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform, UnitOfRatio
 from homeassistant.core import HomeAssistant
@@ -182,6 +183,56 @@ def test_get_web_data_collects_ev_charger(mock_flow, mock_statistics):
         },
     }
     assert charger["unavailable_sources"] == set()
+
+
+@patch.object(SemsApi, "_get_web_energy_statistics", return_value=None)
+def test_ev_charger_http_503_does_not_abort_station_refresh(mock_statistics):
+    """A charger server failure stays within the optional charger reads."""
+    devices = [
+        {
+            "sn": "INV0000SN0TEST1",
+            "name": "Inverter",
+            "deviceType": "INVERTER",
+        },
+        {
+            "sn": CHARGER_SN,
+            "name": "Wallbox",
+            "deviceType": "EV_CHARGER",
+        },
+    ]
+    response = requests.Response()
+    response.status_code = 503
+    response.url = "https://sems.example/ev-charger"
+    with (
+        patch.object(
+            SemsApi,
+            "_fetch_web_station_devices",
+            return_value=(devices, False),
+        ),
+        patch.object(
+            SemsApi,
+            "_fetch_optional_station_flow",
+            return_value=({}, False),
+        ),
+        patch.object(SemsApi, "getWebInverterTelemetry", return_value={}),
+        patch.object(SemsApi, "getWebInverterTelecounting", return_value={}),
+        patch.object(
+            SemsApi,
+            "_get_authenticated_request_context",
+            return_value=("https://sems.example/ev-charger", {}, 1),
+        ),
+        patch.object(
+            SemsApi,
+            "_make_http_request",
+            side_effect=requests.HTTPError(
+                "service unavailable", response=response
+            ),
+        ),
+    ):
+        result = _web_api().getWebData(STATION_ID)
+
+    assert result["inverter"][0]["invert_full"]["sn"] == "INV0000SN0TEST1"
+    assert result["ev_chargers"][CHARGER_SN]["sn"] == CHARGER_SN
 
 
 async def test_issue_182_response_excerpts_reach_ev_charger_entities(

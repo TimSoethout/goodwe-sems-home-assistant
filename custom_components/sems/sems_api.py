@@ -60,6 +60,9 @@ _is_web_statistics = is_web_statistics
 
 OLD_LOGIN_URL = "https://www.semsportal.com/api/v3/Common/CrossLogin"
 NEW_LOGIN_URL = "https://semsplus.goodwe.com/web/sems/sems-user/api/v1/auth/cross-login"
+_WEB_CONTROL_WRITE_PATH = (
+    "/sems-remote/api/v1/address/remote/setDeviceFunctionParameters"
+)
 _SUPPORTED_WEB_DEVICE_TYPES = {
     "INVERTER",
     "MICRO_INVERTER",
@@ -1389,7 +1392,8 @@ class SemsApi:
                     type(exception).__name__,
                 )
                 if (
-                    isinstance(exception, requests.HTTPError)
+                    url_part == _WEB_CONTROL_WRITE_PATH
+                    and isinstance(exception, requests.HTTPError)
                     and exception.response is not None
                     and (
                         exception.response.status_code == 408
@@ -3734,7 +3738,7 @@ class SemsApi:
 
         return (
             self._make_api_call(
-                "/sems-remote/api/v1/address/remote/setDeviceFunctionParameters",
+                _WEB_CONTROL_WRITE_PATH,
                 method="POST",
                 data=json.dumps(data),
                 renewToken=renewToken,
