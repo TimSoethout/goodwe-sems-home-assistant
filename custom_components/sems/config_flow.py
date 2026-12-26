@@ -428,6 +428,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             station_ids,
                         )
 
+                        if station_id != current_station_id:
+                            ent_reg = er.async_get(self.hass)
+                            ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
+                            dev_reg = dr.async_get(self.hass)
+                            dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
                         result = await self._async_commit_reconfigure(
                             reconfigure_entry,
                             account_entries,
@@ -435,11 +440,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             password,
                             station_id,
                         )
-                        if station_id != current_station_id:
-                            ent_reg = er.async_get(self.hass)
-                            ent_reg.async_clear_config_entry(reconfigure_entry.entry_id)
-                            dev_reg = dr.async_get(self.hass)
-                            dev_reg.async_clear_config_entry(reconfigure_entry.entry_id)
                         return result
         return self.async_show_form(
             step_id="reconfigure",

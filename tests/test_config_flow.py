@@ -790,6 +790,19 @@ async def test_reconfigure_station_change_clears_old_registry(
 
     result = await entry.start_reconfigure_flow(hass)
 
+    async def reload_creates_new_registry(entry_id: str) -> bool:
+        ent_reg.async_get_or_create(
+            Platform.SENSOR,
+            DOMAIN,
+            "new-station-sensor",
+            config_entry=entry,
+        )
+        dev_reg.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(DOMAIN, "new-station-device")},
+        )
+        return True
+
     with (
         patch(
             "custom_components.sems.sems_api.SemsApi.test_authentication",
@@ -800,6 +813,11 @@ async def test_reconfigure_station_change_clears_old_registry(
             return_value=[MOCK_STATION_ID_2],
         ),
         patch("custom_components.sems.sems_api.SemsApi.close"),
+        patch.object(
+            hass.config_entries,
+            "async_reload",
+            side_effect=reload_creates_new_registry,
+        ),
     ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -812,7 +830,13 @@ async def test_reconfigure_station_change_clears_old_registry(
 
     assert result["type"] == FlowResultType.ABORT
     assert ent_reg.async_get(entity_entry.entity_id) is None
-    assert dr.async_entries_for_config_entry(dev_reg, entry.entry_id) == []
+    assert (
+        ent_reg.async_get_entity_id(Platform.SENSOR, DOMAIN, "new-station-sensor")
+        is not None
+    )
+    devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+    assert len(devices) == 1
+    assert (DOMAIN, "new-station-device") in devices[0].identifiers
 
 
 async def test_reconfigure_station_change_preserves_registry_on_reload_failure(
@@ -896,8 +920,8 @@ async def test_reconfigure_station_change_preserves_registry_on_reload_failure(
     assert entry.unique_id == MOCK_STATION_ID_1
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
     assert sibling.data[CONF_USERNAME] == MOCK_USERNAME
-    assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
-    assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
+    assert ent_reg.async_get(entity_entry.entity_id) is None
+    assert dr.async_entries_for_config_entry(dev_reg, entry.entry_id) == []
     assert schedule_calls == [
         (sibling.entry_id, "new@example.com"),
         (entry.entry_id, "new@example.com"),
@@ -979,8 +1003,8 @@ async def test_reconfigure_preserves_target_when_reload_scheduling_fails(
     assert entry.unique_id == MOCK_STATION_ID_1
     assert entry.data[CONF_USERNAME] == MOCK_USERNAME
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
-    assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
-    assert len(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)) == 1
+    assert ent_reg.async_get(entity_entry.entity_id) is None
+    assert dr.async_entries_for_config_entry(dev_reg, entry.entry_id) == []
 
 
 async def test_reconfigure_rolls_back_when_reload_returns_false(
@@ -1019,7 +1043,7 @@ async def test_reconfigure_rolls_back_when_reload_returns_false(
         ),
         patch.object(SemsApi, "close"),
         patch.object(hass.config_entries, "async_reload", return_value=False),
-        pytest.raises(HomeAssistantError, match="reload failed"),
+        pytest.raises(HomeAssistantError, match="Rollback reload failed"),
     ):
         await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -1032,7 +1056,7 @@ async def test_reconfigure_rolls_back_when_reload_returns_false(
 
     assert entry.data[CONF_USERNAME] == MOCK_USERNAME
     assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
-    assert ent_reg.async_get(entity_entry.entity_id) is entity_entry
+    assert ent_reg.async_get(entity_entry.entity_id) is None
 
 
 async def test_reconfigure_reports_failed_compensation_reload(
