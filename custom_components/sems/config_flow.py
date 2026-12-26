@@ -453,7 +453,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 config_entry=reconfigure_entry,
                 config_subentry_id=entry.config_subentry_id,
                 device_id=(
-                    device_id_map[entry.device_id]
+                    device_id_map.get(entry.device_id, entry.device_id)
                     if entry.device_id is not None
                     else None
                 ),

@@ -1088,6 +1088,8 @@ async def test_reconfigure_rolls_back_when_post_clear_reload_returns_false(
     )
     entry.add_to_hass(hass)
     reload_attempts = 0
+    external_entry = MockConfigEntry(domain="external", title="External")
+    external_entry.add_to_hass(hass)
     ent_reg = er.async_get(hass)
     entity_entry = ent_reg.async_get_or_create(
         Platform.SENSOR,
@@ -1106,6 +1108,14 @@ async def test_reconfigure_rolls_back_when_post_clear_reload_returns_false(
         {"custom": "preserved"},
     )
     dev_reg = dr.async_get(hass)
+    external_device = dev_reg.async_get_or_create(
+        config_entry_id=external_entry.entry_id,
+        identifiers={("external", "shared-device")},
+    )
+    ent_reg.async_update_entity(
+        entity_entry.entity_id,
+        device_id=external_device.id,
+    )
     parent_device = dev_reg.async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, "rollback-parent")},
@@ -1158,6 +1168,8 @@ async def test_reconfigure_rolls_back_when_post_clear_reload_returns_false(
     assert restored_entity.name == "Customized rollback sensor"
     assert restored_entity.icon == "mdi:backup"
     assert restored_entity.options["sensor"]["custom"] == "preserved"
+    assert restored_entity.device_id == external_device.id
+    assert restored_entity.device_id == external_device.id
     restored_devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
     assert len(restored_devices) == 2
     restored_child = next(
