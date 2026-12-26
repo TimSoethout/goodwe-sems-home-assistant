@@ -189,7 +189,12 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                     self.station_id,
                     serial_number,
                 )
-            except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
+            except (
+                OutOfRetries,
+                SemsConnectionError,
+                SemsPermissionError,
+                SemsRateLimitedError,
+            ) as err:
                 _LOGGER.debug(
                     "Battery cabinet discovery failed for %s (%s)",
                     redact_value(serial_number),
@@ -251,6 +256,13 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                     type(err).__name__,
                 )
                 return self.data.batteries if self.data is not None else None
+            except SemsConnectionError as err:
+                _LOGGER.debug(
+                    "Battery functions request transport failed for %s (%s)",
+                    redact_value(cabinet.serial_number),
+                    type(err).__name__,
+                )
+                return self.data.batteries if self.data is not None else None
             except SemsRateLimitedError as err:
                 _LOGGER.debug(
                     "Battery functions request rate limited for %s (%s)",
@@ -296,7 +308,12 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                             addr_func_map=addr_func_map,
                         )
                     )
-                except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
+                except (
+                    OutOfRetries,
+                    SemsConnectionError,
+                    SemsPermissionError,
+                    SemsRateLimitedError,
+                ) as err:
                     immediate_charging_result = None
                     _LOGGER.debug(
                         "Immediate-charging state request failed for %s (%s)",

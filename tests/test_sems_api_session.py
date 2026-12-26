@@ -350,6 +350,10 @@ def test_update_credentials_drops_tokens() -> None:
     api = SemsApi(Mock(), MOCK_USERNAME, MOCK_PASSWORD)
     api._web_token = _web_token("old")
     api._auth_rejections = 2
+    api._cooldown_until = 999
+    api._cooldown_strikes = 3
+    api._last_login_rejection_code = "1001"
+    api._saw_credential_rejection = True
 
     api.update_credentials(MOCK_PASSWORD)
     assert api._web_token is not None
@@ -358,6 +362,13 @@ def test_update_credentials_drops_tokens() -> None:
     assert api._web_token is None
     assert api._auth_rejections == 0
     assert api._password == "new_password"
+
+    api.update_credentials("another_password", "Other@example.com")
+    assert api._username == "Other@example.com"
+    assert api._cooldown_until == 0.0
+    assert api._cooldown_strikes == 0
+    assert api._last_login_rejection_code is None
+    assert api._saw_credential_rejection is False
 
 
 def test_client_uses_one_session(requests_mock) -> None:

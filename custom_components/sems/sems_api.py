@@ -60,6 +60,9 @@ _is_web_statistics = is_web_statistics
 
 OLD_LOGIN_URL = "https://www.semsportal.com/api/v3/Common/CrossLogin"
 NEW_LOGIN_URL = "https://semsplus.goodwe.com/web/sems/sems-user/api/v1/auth/cross-login"
+_WEB_CONTROL_WRITE_PATH = (
+    "/sems-remote/api/v1/address/remote/setDeviceFunctionParameters"
+)
 _SUPPORTED_WEB_DEVICE_TYPES = {
     "INVERTER",
     "MICRO_INVERTER",
@@ -602,16 +605,29 @@ class SemsApi:
         """Close the HTTP session."""
         self._session.close()
 
-    def update_credentials(self, password: str) -> None:
-        """Use a new password, dropping tokens obtained with the old one."""
+    def update_credentials(
+        self,
+        password: str,
+        username: str | None = None,
+    ) -> None:
+        """Use a new username/password, dropping tokens obtained with the old one."""
         with self._auth_lock:
-            if password == self._password:
+            if password == self._password and (
+                username is None or username == self._username
+            ):
                 return
+            if username is not None:
+                self._username = username
             self._password = password
             self._token = None
             self._new_token = None
             self._web_token = None
             self._auth_rejections = 0
+            self._last_login_rejection_code = None
+            self._saw_credential_rejection = False
+            self._session_failure_logged = False
+            self._cooldown_until = 0.0
+            self._cooldown_strikes = 0
 
     def test_authentication(self) -> bool:
         """Test if we can authenticate with the host."""
@@ -633,6 +649,7 @@ class SemsApi:
             if self._web_token is not None:
                 return True
 
+        web_credential_rejection = self._saw_credential_rejection
         try:
             self._token = self.getLoginToken(self._username, self._password)
         except (AttributeError, KeyError, TypeError, ValueError) as exception:
@@ -643,9 +660,13 @@ class SemsApi:
             raise SemsConnectionError(
                 "SEMS authentication response was invalid"
             ) from exception
+        except SemsConnectionError:
+            if web_credential_rejection:
+                return False
+            raise
         if self._token is not None:
             return True
-        if self._saw_credential_rejection:
+        if web_credential_rejection or self._saw_credential_rejection:
             return False
         raise SemsConnectionError("SEMS authentication failed to connect")
 
@@ -688,6 +709,7 @@ class SemsApi:
         operation_name: str = "HTTP request",
         validate_code: bool = True,
         method: str = "POST",
+        raise_http_transport_errors: bool = False,
     ) -> dict[str, Any] | None:
         """Make a generic HTTP request with error handling and optional code validation."""
         self._raise_if_cooling_down(operation_name)
@@ -1275,6 +1297,7 @@ class SemsApi:
 
     def getLoginToken(self, userName: str, password: str) -> dict[str, Any] | None:
         """Get the login token for the SEMS API."""
+        self._saw_credential_rejection = False
         tried_login_modes: list[TokenType] = []
         transport_failed = False
         for login_mode in self._get_login_mode_order():
@@ -1299,7 +1322,7 @@ class SemsApi:
                 self._preferred_login_mode = login_mode
                 return token
 
-        if transport_failed:
+        if transport_failed and not self._saw_credential_rejection:
             raise SemsConnectionError("SEMS login transport failed")
 
         _LOGGER.warning(
@@ -1319,6 +1342,7 @@ class SemsApi:
         is_web: bool = False,
         retry_on_api_error: bool = True,
         token_type: TokenType | None = None,
+        raise_http_transport_errors: bool = False,
     ) -> Any | None:
         """Make an API call, re-authenticating at most once for a rejected token.
 
@@ -1352,6 +1376,7 @@ class SemsApi:
                     method=method,
                     operation_name=operation_name,
                     validate_code=retry_on_api_error,
+                    raise_http_transport_errors=raise_http_transport_errors,
                 )
             except SemsAuthExpiredError as exception:
                 if may_reauthenticate:
@@ -1382,6 +1407,18 @@ class SemsApi:
                     operation_name,
                     type(exception).__name__,
                 )
+                if (
+                    (url_part == _WEB_CONTROL_WRITE_PATH or raise_http_transport_errors)
+                    and isinstance(exception, requests.HTTPError)
+                    and exception.response is not None
+                    and (
+                        exception.response.status_code == 408
+                        or exception.response.status_code >= 500
+                    )
+                ):
+                    raise SemsConnectionError(
+                        f"{operation_name} transport failed"
+                    ) from exception
                 return None
 
             if json_response is None:
@@ -1526,7 +1563,7 @@ class SemsApi:
         except SemsPermissionError:
             self._remember_failure(cache_key, "permission")
             raise
-        except (OutOfRetries, SemsRateLimitedError) as err:
+        except (OutOfRetries, SemsConnectionError, SemsRateLimitedError) as err:
             _LOGGER.debug(
                 "SEMS %s statistics unavailable (%s)",
                 dimension,
@@ -1853,7 +1890,7 @@ class SemsApi:
                 "SEMS station statistics unavailable (%s)", type(err).__name__
             )
             return cached_statistics
-        except (OutOfRetries, SemsRateLimitedError) as err:
+        except (OutOfRetries, SemsConnectionError, SemsRateLimitedError) as err:
             _LOGGER.debug(
                 "SEMS station statistics unavailable (%s)", type(err).__name__
             )
@@ -1892,7 +1929,12 @@ class SemsApi:
                     is_web=True,
                     token_type=_WEB_STATION_PRODUCTION_ENDPOINT.token_type,
                 )
-            except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
+            except (
+                OutOfRetries,
+                SemsConnectionError,
+                SemsPermissionError,
+                SemsRateLimitedError,
+            ) as err:
                 _LOGGER.debug(
                     "SEMS station production unavailable (%s)", type(err).__name__
                 )
@@ -1947,15 +1989,20 @@ class SemsApi:
     ) -> tuple[dict[str, Any], bool]:
         """Fetch station flow, marking it unavailable but not coordinator-critical."""
         try:
-            return (
-                self.getWebStationFlow(
-                    power_station_id,
-                    renew_token,
-                    max_token_retries,
-                ),
-                False,
+            flow = self.getWebStationFlow(
+                power_station_id,
+                renew_token,
+                max_token_retries,
             )
-        except (OutOfRetries, SemsRateLimitedError, SemsPermissionError) as err:
+            if not flow:
+                return {}, True
+            return flow, False
+        except (
+            OutOfRetries,
+            SemsConnectionError,
+            SemsPermissionError,
+            SemsRateLimitedError,
+        ) as err:
             _LOGGER.debug("SEMS station flow unavailable (%s)", type(err).__name__)
             return {}, True
 
@@ -2000,7 +2047,7 @@ class SemsApi:
                 type(err).__name__,
             )
             unavailable_sources.add("telemetry")
-        except (OutOfRetries, SemsRateLimitedError) as err:
+        except (OutOfRetries, SemsConnectionError, SemsRateLimitedError) as err:
             _LOGGER.debug(
                 "SEMS+ inverter telemetry unavailable for %s (%s)",
                 redact_value(serial_number),
@@ -2026,7 +2073,7 @@ class SemsApi:
                 type(err).__name__,
             )
             unavailable_sources.add("counters")
-        except (OutOfRetries, SemsRateLimitedError) as err:
+        except (OutOfRetries, SemsConnectionError, SemsRateLimitedError) as err:
             _LOGGER.debug(
                 "SEMS+ inverter counters unavailable for %s (%s)",
                 redact_value(serial_number),
@@ -2189,6 +2236,7 @@ class SemsApi:
                     )
                 except (
                     OutOfRetries,
+                    SemsConnectionError,
                     SemsPermissionError,
                     SemsRateLimitedError,
                 ) as err:
@@ -2240,7 +2288,12 @@ class SemsApi:
                 inverters,
                 include_last_month=include_last_month,
             )
-        except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
+        except (
+            OutOfRetries,
+            SemsConnectionError,
+            SemsPermissionError,
+            SemsRateLimitedError,
+        ) as err:
             _LOGGER.debug(
                 "SEMS station statistics unavailable (%s)",
                 type(err).__name__,
@@ -2586,6 +2639,7 @@ class SemsApi:
                         renewToken,
                         maxTokenRetries,
                         f"getWebEvCharger {name} API call",
+                        raise_http_transport_errors=True,
                     )
                 else:
                     result = self._make_api_call(
@@ -2597,8 +2651,14 @@ class SemsApi:
                         operation_name=f"getWebEvCharger {name} API call",
                         is_web=True,
                         token_type=endpoint.token_type,
+                        raise_http_transport_errors=True,
                     )
-            except (OutOfRetries, SemsRateLimitedError, SemsPermissionError) as err:
+            except (
+                OutOfRetries,
+                SemsConnectionError,
+                SemsRateLimitedError,
+                SemsPermissionError,
+            ) as err:
                 _LOGGER.debug(
                     "SEMS EV charger %s unavailable for %s (%s)",
                     name,
@@ -2640,8 +2700,14 @@ class SemsApi:
                     operation_name=operation_name,
                     is_web=True,
                     token_type="web",
+                    raise_http_transport_errors=True,
                 )
-            except (OutOfRetries, SemsRateLimitedError, SemsPermissionError) as err:
+            except (
+                OutOfRetries,
+                SemsConnectionError,
+                SemsRateLimitedError,
+                SemsPermissionError,
+            ) as err:
                 _LOGGER.debug(
                     "SEMS EV charger %s unavailable for %s (%s)",
                     key,
@@ -2676,8 +2742,14 @@ class SemsApi:
                     operation_name="getWebEvChargerDetail API call",
                     is_web=True,
                     token_type="web",
+                    raise_http_transport_errors=True,
                 )
-            except (OutOfRetries, SemsRateLimitedError, SemsPermissionError) as err:
+            except (
+                OutOfRetries,
+                SemsConnectionError,
+                SemsRateLimitedError,
+                SemsPermissionError,
+            ) as err:
                 _LOGGER.debug(
                     "SEMS EV charger detail unavailable for %s (%s)",
                     redact_value(serial_number),
@@ -2816,6 +2888,7 @@ class SemsApi:
             operation_name="getWebStationFlow API call",
             is_web=True,
             token_type=_WEB_STATION_FLOW_ENDPOINT.token_type,
+            raise_http_transport_errors=True,
         )
         return result if isinstance(result, dict) else {}
 
@@ -3062,6 +3135,7 @@ class SemsApi:
         renewToken: bool,
         maxTokenRetries: int,
         operation_name: str,
+        raise_http_transport_errors: bool = False,
     ) -> list[dict[str, Any]] | None:
         """Fetch SEMS+ telecounting factor groups.
 
@@ -3110,8 +3184,9 @@ class SemsApi:
                     operation_name=operation_name,
                     is_web=True,
                     token_type=_WEB_TELECOUNTING_ENDPOINT.token_type,
+                    raise_http_transport_errors=raise_http_transport_errors,
                 )
-            except (OutOfRetries, SemsRateLimitedError) as err:
+            except (OutOfRetries, SemsConnectionError, SemsRateLimitedError) as err:
                 last_error = err
                 continue
             if result is None:
@@ -3258,7 +3333,12 @@ class SemsApi:
                 telemetry = self.getBatterySystemTelemetry(
                     powerStationId, serial_number
                 )
-            except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
+            except (
+                OutOfRetries,
+                SemsConnectionError,
+                SemsPermissionError,
+                SemsRateLimitedError,
+            ) as err:
                 _LOGGER.debug(
                     "SEMS battery telemetry unavailable for %s (%s)",
                     redact_value(serial_number),
@@ -3388,6 +3468,7 @@ class SemsApi:
             is_web=True,
             retry_on_api_error=False,
             token_type=_WEB_DEVICE_FUNCTION_TREE_ENDPOINT.token_type,
+            raise_http_transport_errors=True,
         )
         return result if isinstance(result, dict) else {}
 
@@ -3411,6 +3492,7 @@ class SemsApi:
             is_web=True,
             retry_on_api_error=False,
             token_type=_WEB_DEVICE_ALL_FUNCTION_TABS_ENDPOINT.token_type,
+            raise_http_transport_errors=True,
         )
         return (
             [menu for menu in result if isinstance(menu, dict)]
@@ -3444,6 +3526,7 @@ class SemsApi:
             is_web=True,
             retry_on_api_error=False,
             token_type=_WEB_DEVICE_FUNCTION_MENUS_ENDPOINT.token_type,
+            raise_http_transport_errors=True,
         )
         return result if isinstance(result, dict) else {}
 
@@ -3464,11 +3547,13 @@ class SemsApi:
             return cached[1]
 
         menu_id: str | None = None
+        discovery_failure: OutOfRetries | None = None
         try:
             tabs = self.getAllDeviceFunctionTabs(
                 serialNumber, renewToken=renewToken, maxTokenRetries=maxTokenRetries
             )
-        except OutOfRetries:
+        except OutOfRetries as err:
+            discovery_failure = err
             tabs = []
         menu = next(
             (
@@ -3503,7 +3588,7 @@ class SemsApi:
                 if isinstance(children, list):
                     menus.extend(child for child in children if isinstance(child, dict))
         if menu_id is None:
-            return {}
+            return self._control_discovery_result({}, discovery_failure)
 
         result = self.getDeviceFunctionTabMenus(
             serialNumber,
@@ -3515,8 +3600,18 @@ class SemsApi:
         if not isinstance(function_menus, dict) or not isinstance(
             function_menus.get("functions"), list
         ):
-            return {}
+            return self._control_discovery_result({}, discovery_failure)
         self._set_web_cache_entry(cache_key, (time.monotonic(), function_menus))
+        return function_menus
+
+    @staticmethod
+    def _control_discovery_result(
+        function_menus: dict[str, Any],
+        failure: OutOfRetries | None,
+    ) -> dict[str, Any]:
+        """Return discovered menus or preserve the retry failure."""
+        if failure is not None:
+            raise failure
         return function_menus
 
     def getBatteryImmediateChargingStates(
@@ -3700,7 +3795,7 @@ class SemsApi:
 
         return (
             self._make_api_call(
-                "/sems-remote/api/v1/address/remote/setDeviceFunctionParameters",
+                _WEB_CONTROL_WRITE_PATH,
                 method="POST",
                 data=json.dumps(data),
                 renewToken=renewToken,
@@ -3727,6 +3822,24 @@ class SemsApi:
         """Parse one discovered write command into address/value metadata."""
         return parse_control_attributes(function, function_name)
 
+    @staticmethod
+    def _control_failure_reason(
+        failure: exceptions.HomeAssistantError | None,
+    ) -> str | None:
+        """Return retry guidance for a non-permission control failure."""
+        if failure is None or isinstance(failure, SemsPermissionError):
+            return None
+        if isinstance(failure, SemsRateLimitedError):
+            return (
+                "SEMS temporarily rate-limited the control request; "
+                f"retry after {failure.retry_after} seconds"
+            )
+        if isinstance(failure, SemsConnectionError):
+            return "SEMS was temporarily unreachable during the control request"
+        if isinstance(failure, _SemsControlMetadataError):
+            return "the discovered control metadata was invalid"
+        return "the control request failed after retries"
+
     def _try_web_change_status(
         self,
         inverter_sn: str,
@@ -3735,7 +3848,7 @@ class SemsApi:
         function_name: str,
         renew_token: bool,
         max_token_retries: int,
-    ) -> tuple[bool, bool]:
+    ) -> _ControlCommandAttempt:
         """Try one discovered command and report whether valid metadata existed."""
         try:
             function_menus = self.getInverterControlFunctions(
@@ -3748,14 +3861,25 @@ class SemsApi:
             SemsConnectionError,
             SemsPermissionError,
             SemsRateLimitedError,
-        ):
-            function_menus = {}
+        ) as err:
+            return _ControlCommandAttempt(
+                succeeded=False,
+                action_discovered=False,
+                failure=err,
+            )
         function = self._find_control_function(function_menus, function_name)
         if function is None:
-            return False, False
+            return _ControlCommandAttempt(
+                succeeded=False,
+                action_discovered=False,
+            )
         parsed = self._parse_control_attributes(function, function_name)
         if parsed is None:
-            return False, False
+            return _ControlCommandAttempt(
+                succeeded=False,
+                action_discovered=True,
+                failure=_SemsControlMetadataError(function_name),
+            )
         address, function_id, value, log_name, log_action = parsed
         _LOGGER.debug(
             "SEMS+ Web inverter command for %s: %s -> %s (address %s, value %s)",
@@ -3777,9 +3901,21 @@ class SemsApi:
                 maxTokenRetries=max_token_retries,
                 virtual_sn=inverter_sn,
             )
-        except OutOfRetries:
-            succeeded = False
-        return succeeded, True
+        except (
+            OutOfRetries,
+            SemsConnectionError,
+            SemsPermissionError,
+            SemsRateLimitedError,
+        ) as err:
+            return _ControlCommandAttempt(
+                succeeded=False,
+                action_discovered=True,
+                failure=err,
+            )
+        return _ControlCommandAttempt(
+            succeeded=succeeded,
+            action_discovered=True,
+        )
 
     def change_status(
         self,
@@ -3814,7 +3950,7 @@ class SemsApi:
                 "unsupported inverter status command"
             )
 
-        web_succeeded, restart_action_discovered = self._try_web_change_status(
+        attempt = self._try_web_change_status(
             inverterSn,
             plant_id,
             device_name,
@@ -3822,11 +3958,16 @@ class SemsApi:
             renewToken,
             maxTokenRetries,
         )
-        if web_succeeded:
+        if attempt.succeeded:
             return
-        if web_status == "1" and not restart_action_discovered:
+        failure = attempt.failure
+        if (
+            web_status == "1"
+            and not attempt.action_discovered
+            and attempt.failure is None
+        ):
             _LOGGER.warning("SEMS+ Web restart command unavailable; trying Start up")
-            start_succeeded, _ = self._try_web_change_status(
+            start_attempt = self._try_web_change_status(
                 inverterSn,
                 plant_id,
                 device_name,
@@ -3834,22 +3975,44 @@ class SemsApi:
                 renewToken,
                 maxTokenRetries,
             )
-            if start_succeeded:
+            if start_attempt.succeeded:
                 return
+            if start_attempt.failure is not None:
+                failure = start_attempt.failure
 
         action = {"2": "stop", "4": "start"}.get(web_status, "control")
         device = redact_value(device_name)
         serial = redact_value(inverterSn)
         station = redact_value(plant_id)
-        message = (
-            f"Unable to {action} inverter {device} "
-            f"(serial {serial}) at station {station}. "
-            "SEMS+ Web control was rejected. Verify that the GoodWe account "
-            "has remote-control permission and re-register the integration "
-            "with that account."
-        )
+        reason = self._control_failure_reason(failure)
+        if reason is not None:
+            message = (
+                f"Unable to {action} inverter {device} "
+                f"(serial {serial}) at station {station}: {reason}."
+            )
+        else:
+            message = (
+                f"Unable to {action} inverter {device} "
+                f"(serial {serial}) at station {station}. "
+                "SEMS+ Web control was rejected. Verify that the GoodWe account "
+                "has remote-control permission and re-register the integration "
+                "with that account."
+            )
         _LOGGER.error("%s", message)
         raise exceptions.HomeAssistantError(message)
+
+
+@dataclass(frozen=True, slots=True)
+class _ControlCommandAttempt:
+    """Outcome from one discovered inverter control attempt."""
+
+    succeeded: bool
+    action_discovered: bool
+    failure: exceptions.HomeAssistantError | None = None
+
+
+class _SemsControlMetadataError(exceptions.HomeAssistantError):
+    """Error indicating discovered control metadata could not be parsed."""
 
 
 class OutOfRetries(exceptions.HomeAssistantError):

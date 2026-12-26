@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+import requests
 from homeassistant.components.sensor import SensorStateClass
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform, UnitOfRatio
 from homeassistant.core import HomeAssistant
@@ -34,6 +35,7 @@ from custom_components.sems.models import EvChargerRecord
 from custom_components.sems.sems_api import (
     OutOfRetries,
     SemsApi,
+    SemsConnectionError,
     SemsPermissionError,
 )
 
@@ -181,6 +183,54 @@ def test_get_web_data_collects_ev_charger(mock_flow, mock_statistics):
         },
     }
     assert charger["unavailable_sources"] == set()
+
+
+@patch.object(SemsApi, "_get_web_energy_statistics", return_value=None)
+def test_ev_charger_http_503_does_not_abort_station_refresh(mock_statistics):
+    """A charger server failure stays within the optional charger reads."""
+    devices = [
+        {
+            "sn": "INV0000SN0TEST1",
+            "name": "Inverter",
+            "deviceType": "INVERTER",
+        },
+        {
+            "sn": CHARGER_SN,
+            "name": "Wallbox",
+            "deviceType": "EV_CHARGER",
+        },
+    ]
+    response = requests.Response()
+    response.status_code = 503
+    response.url = "https://sems.example/ev-charger"
+    with (
+        patch.object(
+            SemsApi,
+            "_fetch_web_station_devices",
+            return_value=(devices, False),
+        ),
+        patch.object(
+            SemsApi,
+            "_fetch_optional_station_flow",
+            return_value=({}, False),
+        ),
+        patch.object(SemsApi, "getWebInverterTelemetry", return_value={}),
+        patch.object(SemsApi, "getWebInverterTelecounting", return_value={}),
+        patch.object(
+            SemsApi,
+            "_get_authenticated_request_context",
+            return_value=("https://sems.example/ev-charger", {}, 1),
+        ),
+        patch.object(
+            SemsApi,
+            "_make_http_request",
+            side_effect=requests.HTTPError("service unavailable", response=response),
+        ),
+    ):
+        result = _web_api().getWebData(STATION_ID)
+
+    assert result["inverter"][0]["invert_full"]["sn"] == "INV0000SN0TEST1"
+    assert result["ev_chargers"][CHARGER_SN]["sn"] == CHARGER_SN
 
 
 async def test_issue_182_response_excerpts_reach_ev_charger_entities(
@@ -607,6 +657,21 @@ def test_ev_charger_entities_handle_missing_and_invalid_values():
     assert (number.native_min_value, number.native_max_value) == (4.2, 22.0)
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("0", False), ("false", False), ("1", True), ("true", True), ("?", None)],
+)
+def test_ev_charger_config_switch_normalizes_api_booleans(
+    value: str, expected: bool | None
+) -> None:
+    """Config switches do not rely on truthiness for API strings."""
+    coordinator = _coordinator({"detail": {"phaseSwitch": value}})
+
+    assert (
+        EvChargerConfigSwitch(coordinator, CHARGER_SN, "phaseSwitch").is_on is expected
+    )
+
+
 def test_ev_charger_percentage_factor_uses_unit_of_ratio():
     """Dynamic percentage factors use the ratio unit enum."""
     coordinator = _coordinator({"factors": {"battery": {"value": 42, "unit": "%"}}})
@@ -789,7 +854,11 @@ def test_ev_charger_session_energy_has_no_state_class():
 
 @pytest.mark.parametrize(
     "error",
-    [OutOfRetries("down"), SemsPermissionError("getWebStationFlow", "denied")],
+    [
+        OutOfRetries("down"),
+        SemsConnectionError("offline"),
+        SemsPermissionError("getWebStationFlow", "denied"),
+    ],
 )
 @patch.object(SemsApi, "_get_web_energy_statistics", return_value=None)
 def test_get_web_data_marks_flow_unavailable(mock_statistics, error):

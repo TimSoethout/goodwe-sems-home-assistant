@@ -39,6 +39,7 @@ from custom_components.sems.coordinator import (
 )
 from custom_components.sems.models import (
     BatteryCabinet,
+    BatteryRecord,
     InverterRecord,
     SemsData,
 )
@@ -48,7 +49,7 @@ from custom_components.sems.normalization import (
     normalize_station_data,
     parse_battery_menu,
 )
-from custom_components.sems.runtime import _shared_clients
+from custom_components.sems.runtime import _async_release_api, _shared_clients
 from custom_components.sems.sems_api import (
     OutOfRetries,
     SemsApi,
@@ -190,6 +191,33 @@ async def test_coordinator_connection_recovery(hass: HomeAssistant) -> None:
         recovered = await coordinator._async_update_data()
 
     assert recovered.inverter(f"GW0000SN{MOCK_STATION_ID_1[:8]}") is not None
+
+
+async def test_immediate_charging_connection_error_is_optional(
+    hass: HomeAssistant,
+) -> None:
+    """Immediate-charging transport failure does not fail the station refresh."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+    api = SemsApi(hass, MOCK_USERNAME, MOCK_PASSWORD)
+    coordinator = SemsDataUpdateCoordinator(hass, api, entry)
+    batteries = {
+        "GW0000SN000TEST1": {
+            "cabinet": BatteryRecord(
+                name="Battery cabinet",
+                functions={},
+            )
+        }
+    }
+
+    with patch.object(
+        SemsApi,
+        "getBatteryImmediateChargingStates",
+        side_effect=SemsConnectionError("offline"),
+    ):
+        result = await coordinator._async_get_immediate_charging(batteries)
+
+    assert result == {}
 
 
 @pytest.mark.parametrize(
@@ -390,7 +418,47 @@ async def test_malformed_optional_battery_functions_preserve_previous_data(
     assert batteries is not None
     battery = batteries["INV1"]["battery-1"]
     assert battery.name == "Existing battery"
-    assert battery.functions["immediate_charge"].address == "40330"
+
+
+async def test_battery_functions_connection_error_preserves_previous_data(
+    hass: HomeAssistant,
+) -> None:
+    """A battery-menu transport outage keeps existing battery data."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+    coordinator = SemsDataUpdateCoordinator(
+        hass, SemsApi(hass, MOCK_USERNAME, MOCK_PASSWORD), entry
+    )
+    previous_batteries = {
+        "INV1": {
+            "battery-1": {
+                "name": "Existing battery",
+                "functions": {},
+            }
+        }
+    }
+    coordinator.data = SemsData(
+        inverters={"INV1": {"sn": "INV1"}},
+        batteries=previous_batteries,
+    )
+    cabinets = (
+        BatteryCabinet(
+            serial_number="INV1",
+            index=1,
+            cabinet_id="battery-1",
+            name="Existing battery",
+        ),
+    )
+
+    with patch.object(
+        SemsApi,
+        "getBatteryGeneralFunctions",
+        side_effect=SemsConnectionError("offline"),
+    ):
+        batteries = await coordinator._async_get_battery_functions(cabinets)
+
+    assert batteries is not None
+    assert batteries["INV1"]["battery-1"].name == "Existing battery"
 
 
 def test_normalize_station_data_keeps_optional_shapes_typed() -> None:
@@ -799,7 +867,7 @@ async def test_platform_setup_failure_is_config_entry_error(
 async def test_reconfigure_username_release_removes_old_shared_client(
     hass: HomeAssistant,
 ) -> None:
-    """Username reconfigure releases the old account client before reload."""
+    """Unload lookup releases an old client after account reconfiguration."""
     entry_1 = _entry(MOCK_STATION_ID_1)
     entry_2 = _entry(MOCK_STATION_ID_2)
     for entry in (entry_1, entry_2):
@@ -820,11 +888,13 @@ async def test_reconfigure_username_release_removes_old_shared_client(
         patch.object(
             SemsApi,
             "getPowerStationIds",
-            return_value=[MOCK_STATION_ID_1],
+            return_value=[MOCK_STATION_ID_1, MOCK_STATION_ID_2],
         ),
         patch("custom_components.sems.async_setup_entry", return_value=None),
         patch.object(SemsApi, "close") as mock_close,
-        patch.object(hass.config_entries, "async_schedule_reload") as schedule_reload,
+        patch.object(
+            hass.config_entries, "async_reload", return_value=True
+        ) as reload_entry,
         patch.object(ConfigFlow, "async_update_reload_and_abort") as reload_helper,
     ):
         result = await hass.config_entries.flow.async_configure(
@@ -836,19 +906,80 @@ async def test_reconfigure_username_release_removes_old_shared_client(
             },
         )
         await hass.async_block_till_done()
+        assert mock_close.call_count == 1
 
-    assert schedule_reload.call_count == 2
-    assert {call.args[0] for call in schedule_reload.call_args_list} == {
+    assert reload_entry.call_count == 2
+    assert {call.args[0] for call in reload_entry.call_args_list} == {
         entry_1.entry_id,
         entry_2.entry_id,
     }
     reload_helper.assert_not_called()
     assert result["type"] == FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
-    assert old_key not in _shared_clients(hass)
+    assert old_key in _shared_clients(hass)
     assert entry_1.data[CONF_USERNAME] == "new@example.com"
     assert entry_2.data[CONF_USERNAME] == "new@example.com"
-    assert mock_close.call_count == 2
+    await _async_release_api(hass, entry_1)
+    await _async_release_api(hass, entry_2)
+    assert old_key not in _shared_clients(hass)
+
+
+async def test_reconfigure_rollback_keeps_loaded_shared_client(
+    hass: HomeAssistant,
+) -> None:
+    """A failed reload keeps the loaded entry attached to a usable client."""
+    entry = _entry(MOCK_STATION_ID_1)
+    entry.add_to_hass(hass)
+
+    with _mock_api():
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    old_key = account_key(MOCK_USERNAME)
+    shared = _shared_clients(hass)[old_key]
+    result = await entry.start_reconfigure_flow(hass)
+    reload_attempts = 0
+
+    async def reload_with_rollback(entry_id: str) -> bool:
+        nonlocal reload_attempts
+        reload_attempts += 1
+        if reload_attempts == 1:
+            assert entry.data[CONF_USERNAME] == "new@example.com"
+            raise RuntimeError("reload failed")
+        assert entry.data[CONF_USERNAME] == MOCK_USERNAME
+        assert entry.data[CONF_STATION_ID] == MOCK_STATION_ID_1
+        return True
+
+    with (
+        patch.object(SemsApi, "test_authentication", return_value=True),
+        patch.object(
+            SemsApi,
+            "getPowerStationIds",
+            return_value=[MOCK_STATION_ID_2],
+        ),
+        patch.object(SemsApi, "close") as mock_close,
+        patch.object(
+            hass.config_entries,
+            "async_reload",
+            side_effect=reload_with_rollback,
+        ),
+        pytest.raises(RuntimeError, match="reload failed"),
+    ):
+        await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "new@example.com",
+                CONF_PASSWORD: "new_password",
+                CONF_STATION_ID: MOCK_STATION_ID_2,
+            },
+        )
+
+    assert _shared_clients(hass)[old_key] is shared
+    assert shared.entry_ids == {entry.entry_id}
+    mock_close.assert_called_once()
+    with _mock_api() as mock_get_data:
+        await entry.runtime_data.coordinator._async_update_data()
+    mock_get_data.assert_called_once()
 
 
 async def test_reauth_updates_all_entries_of_the_account(

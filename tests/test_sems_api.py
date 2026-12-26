@@ -498,6 +498,117 @@ class TestSemsApi:
         ):
             self.api.test_authentication()
 
+    def test_authentication_prefers_credential_rejection_over_partial_transport(
+        self,
+    ):
+        """A confirmed rejection wins over other login transports failing."""
+
+        def login_response(url, *args, **kwargs):
+            if url == OLD_LOGIN_URL:
+                return {"code": "1001", "msg": "invalid credentials", "data": {}}
+            raise requests.ConnectionError("offline")
+
+        with (
+            patch.object(
+                self.api,
+                "_make_http_request",
+                side_effect=login_response,
+            ),
+        ):
+            assert self.api.test_authentication() is False
+
+    def test_authentication_credential_rejection_preempts_transport_outage(self):
+        """A parsed credential rejection wins over a fallback transport outage."""
+
+        def reject_web_login(_username, _password):
+            self.api._extract_login_token(
+                {"code": "1001", "msg": "invalid", "data": {}},
+                "web",
+                "SEMS+ Web login API call",
+            )
+            return None
+
+        with (
+            patch.object(
+                self.api,
+                "_get_web_login_token",
+                side_effect=reject_web_login,
+            ),
+            patch.object(
+                self.api,
+                "getLoginToken",
+                side_effect=SemsConnectionError("offline"),
+            ),
+        ):
+            assert self.api.test_authentication() is False
+
+    def test_authentication_preserves_web_rejection_across_fallback_outage(self):
+        """A Web credential rejection survives later login transports failing."""
+
+        def login_response(url, *args, **kwargs):
+            operation_name = kwargs.get("operation_name", "")
+            if operation_name == "SEMS+ Web login API call":
+                return {"code": "1001", "msg": "invalid credentials", "data": {}}
+            if url == OLD_LOGIN_URL:
+                raise requests.ConnectionError("offline")
+            raise requests.ConnectionError("offline")
+
+        with (
+            patch.object(
+                self.api,
+                "_make_http_request",
+                side_effect=login_response,
+            ),
+        ):
+            assert self.api.test_authentication() is False
+
+    def test_login_rejection_does_not_leak_into_later_attempt(self):
+        """A prior mixed login result does not hide a later outage."""
+        assert (
+            self.api._extract_login_token(
+                {"code": "1001", "msg": "invalid", "data": {}},
+                "new",
+                "login API call",
+            )
+            is None
+        )
+
+        with (
+            patch.object(
+                self.api,
+                "_get_new_login_token",
+                return_value=None,
+            ),
+            patch.object(
+                self.api,
+                "_get_legacy_login_token",
+                return_value={"token": "legacy-token"},
+            ),
+        ):
+            assert self.api.getLoginToken(self.username, self.password) == {
+                "token": "legacy-token"
+            }
+
+        with (
+            patch.object(
+                self.api,
+                "_get_new_login_token",
+                side_effect=requests.ConnectionError("offline"),
+            ),
+            patch.object(
+                self.api,
+                "_get_legacy_login_token",
+                side_effect=requests.ConnectionError("offline"),
+            ),
+            patch.object(
+                self.api,
+                "_get_web_login_token",
+                side_effect=requests.ConnectionError("offline"),
+            ),
+            pytest.raises(SemsConnectionError),
+        ):
+            self.api.getLoginToken(self.username, self.password)
+
     def test_web_station_statistics_parses_only_finite_values(self):
         """Test station statistics parsing ignores malformed values."""
         with patch.object(
@@ -1094,6 +1205,57 @@ class TestSemsApi:
         }
         assert result == expected_token
         mock_http_request.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("flow", "expected"),
+        [
+            ({}, ({}, True)),
+            ({"pAc": 1.5}, ({"pAc": 1.5}, False)),
+        ],
+    )
+    def test_optional_station_flow_result(
+        self, flow: dict, expected: tuple[dict, bool]
+    ):
+        """Empty station flow is source-unavailable; populated flow is available."""
+        with patch.object(SemsApi, "getWebStationFlow", return_value=flow):
+            assert (
+                self.api._fetch_optional_station_flow("station", False, 2) == expected
+            )
+
+    def test_optional_station_flow_propagates_rate_limit(self):
+        """Station-flow rate limits degrade to source unavailability."""
+        with patch.object(
+            SemsApi,
+            "getWebStationFlow",
+            side_effect=SemsRateLimitedError(9),
+        ):
+            assert self.api._fetch_optional_station_flow("station", False, 2) == (
+                {},
+                True,
+            )
+
+    @pytest.mark.parametrize("status_code", [408, 503])
+    def test_station_flow_http_transport_error_is_connection_error(self, status_code):
+        """Optional station flow HTTP outages propagate as connection errors."""
+        response = requests.Response()
+        response.status_code = status_code
+        response.url = "https://sems.example/station-flow"
+        with (
+            patch.object(
+                self.api,
+                "_get_authenticated_request_context",
+                return_value=("https://sems.example/station-flow", {}, 1),
+            ),
+            patch.object(
+                self.api,
+                "_make_http_request",
+                side_effect=requests.HTTPError(
+                    "station flow unavailable", response=response
+                ),
+            ),
+            pytest.raises(SemsConnectionError, match="transport failed"),
+        ):
+            self.api.getWebStationFlow("station")
 
     def test_hash_password_for_new_login(self):
         """Test SEMS+ password encoding."""
@@ -4015,8 +4177,9 @@ class TestSemsApi:
             ),
             patch.object(self.api, "getTopTreeByCode", return_value={}),
             patch.object(self.api, "getDeviceFunctionTabMenus") as mock_get_menus,
+            pytest.raises(OutOfRetries),
         ):
-            assert self.api.getInverterControlFunctions("inverter123") == {}
+            self.api.getInverterControlFunctions("inverter123")
 
         mock_get_menus.assert_not_called()
 
@@ -4080,7 +4243,7 @@ class TestSemsApi:
     def test_try_web_change_status_handles_out_of_retries(
         self, mock_functions, mock_set_parameters
     ):
-        succeeded, discovered = self.api._try_web_change_status(
+        attempt = self.api._try_web_change_status(
             "inverter123",
             "station123",
             "Inverter",
@@ -4089,8 +4252,9 @@ class TestSemsApi:
             2,
         )
 
-        assert succeeded is False
-        assert discovered is True
+        assert attempt.succeeded is False
+        assert attempt.action_discovered is True
+        assert isinstance(attempt.failure, OutOfRetries)
         mock_functions.assert_called_once()
         mock_set_parameters.assert_called_once()
 
@@ -4100,7 +4264,7 @@ class TestSemsApi:
     ):
         with pytest.raises(
             HomeAssistantError,
-            match=r"SEMS\+ Web control was rejected",
+            match=r"control request failed after retries",
         ):
             self.api.change_status(
                 "inverter123",
@@ -4110,6 +4274,296 @@ class TestSemsApi:
             )
 
         assert mock_functions.call_count == 1
+
+    @pytest.mark.parametrize(
+        ("error", "message"),
+        [
+            (SemsConnectionError("offline"), "temporarily unreachable"),
+            (SemsRateLimitedError(9), "retry after 9 seconds"),
+        ],
+    )
+    @patch.object(SemsApi, "getInverterControlFunctions")
+    def test_change_status_reports_transient_discovery_error(
+        self,
+        mock_functions,
+        error: HomeAssistantError,
+        message: str,
+    ):
+        """Transient control discovery failures retain actionable context."""
+        mock_functions.side_effect = error
+
+        with pytest.raises(HomeAssistantError, match=message):
+            self.api.change_status(
+                "inverter123",
+                2,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+    @patch.object(SemsApi, "setDeviceFunctionParameters", side_effect=OutOfRetries)
+    @patch.object(
+        SemsApi,
+        "getInverterControlFunctions",
+        return_value={
+            "functions": [
+                {
+                    "translateKey": "shutdown",
+                    "address": "40331",
+                    "id": "function123",
+                    "controlAttr": '[{"transKey":"shutdown","value":"2"}]',
+                }
+            ]
+        },
+    )
+    def test_change_status_reports_transient_write_error(
+        self, mock_functions, mock_set_parameters
+    ):
+        """A failed control write is not reported as missing permission."""
+        with pytest.raises(
+            HomeAssistantError,
+            match="control request failed after retries",
+        ):
+            self.api.change_status(
+                "inverter123",
+                2,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        mock_functions.assert_called_once()
+        mock_set_parameters.assert_called_once()
+
+    @patch.object(SemsApi, "setDeviceFunctionParameters")
+    @patch.object(SemsApi, "getTopTreeByCode", return_value={})
+    @patch.object(SemsApi, "getAllDeviceFunctionTabs", side_effect=OutOfRetries)
+    def test_change_status_preserves_control_discovery_retry_failure(
+        self, mock_tabs, mock_tree, mock_set_parameters
+    ):
+        """Exhausted control discovery does not become a missing command."""
+        with pytest.raises(HomeAssistantError, match="failed after retries"):
+            self.api.change_status(
+                "inverter123",
+                1,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        mock_tabs.assert_called_once()
+        mock_tree.assert_called_once()
+        mock_set_parameters.assert_not_called()
+
+    @pytest.mark.parametrize("status_code", [408, 503])
+    def test_control_discovery_http_error_is_connection_failure(
+        self,
+        status_code,
+    ):
+        """Control metadata 408/5xx remains a retryable transport failure."""
+        response = requests.Response()
+        response.status_code = status_code
+        response.url = "https://sems.example/control-discovery"
+
+        with (
+            patch.object(
+                self.api,
+                "_get_authenticated_request_context",
+                return_value=("https://sems.example/control-discovery", {}, 1),
+            ),
+            patch.object(
+                self.api,
+                "_make_http_request",
+                side_effect=requests.HTTPError(
+                    "control discovery unavailable", response=response
+                ),
+            ),
+            pytest.raises(SemsConnectionError, match="transport failed"),
+        ):
+            self.api.getInverterControlFunctions("inverter123")
+
+    @patch.object(SemsApi, "setDeviceFunctionParameters")
+    @patch.object(SemsApi, "getInverterControlFunctions")
+    def test_change_status_does_not_fallback_after_restart_transport_failure(
+        self, mock_functions, mock_set_parameters
+    ):
+        """A transient Restart discovery failure does not send Start up."""
+        mock_functions.side_effect = [
+            SemsConnectionError("offline"),
+            {
+                "functions": [
+                    {
+                        "translateKey": "start_up",
+                        "address": "40330",
+                        "id": "function123",
+                        "controlAttr": '[{"transKey":"start_up","value":"4"}]',
+                    }
+                ]
+            },
+        ]
+
+        with pytest.raises(HomeAssistantError, match="temporarily unreachable"):
+            self.api.change_status(
+                "inverter123",
+                1,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        mock_functions.assert_called_once()
+        mock_set_parameters.assert_not_called()
+
+    @patch.object(SemsApi, "setDeviceFunctionParameters", side_effect=OutOfRetries)
+    @patch.object(
+        SemsApi,
+        "getInverterControlFunctions",
+        side_effect=[
+            {},
+            {
+                "functions": [
+                    {
+                        "translateKey": "start_up",
+                        "address": "40330",
+                        "id": "function123",
+                        "controlAttr": '[{"transKey":"start_up","value":"4"}]',
+                    }
+                ]
+            },
+        ],
+    )
+    def test_change_status_reports_fallback_write_failure(
+        self, mock_functions, mock_set_parameters
+    ):
+        """A Start up fallback failure retains its retry failure."""
+        with pytest.raises(HomeAssistantError, match="failed after retries"):
+            self.api.change_status(
+                "inverter123",
+                1,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        assert mock_functions.call_count == 2
+        mock_set_parameters.assert_called_once()
+
+    @patch.object(SemsApi, "setDeviceFunctionParameters")
+    @patch.object(
+        SemsApi,
+        "getInverterControlFunctions",
+        return_value={
+            "functions": [
+                {
+                    "translateKey": "restart",
+                    "address": "40332",
+                    "id": "function123",
+                    "controlAttr": "not-json",
+                }
+            ]
+        },
+    )
+    def test_change_status_does_not_fallback_from_malformed_restart(
+        self, mock_functions, mock_set_parameters
+    ):
+        """Malformed Restart metadata never sends Start up."""
+        with pytest.raises(HomeAssistantError, match="control metadata was invalid"):
+            self.api.change_status(
+                "inverter123",
+                1,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        mock_functions.assert_called_once()
+        mock_set_parameters.assert_not_called()
+
+    @patch.object(
+        SemsApi,
+        "getInverterControlFunctions",
+        return_value={
+            "functions": [
+                {
+                    "translateKey": "shutdown",
+                    "address": "40331",
+                    "id": "function123",
+                    "controlAttr": '[{"transKey":"shutdown","value":"2"}]',
+                }
+            ]
+        },
+    )
+    @pytest.mark.parametrize("status_code", [408, 503])
+    def test_change_status_reports_http_server_failure(
+        self, mock_functions, status_code
+    ):
+        """A control HTTP timeout or server error remains retryable."""
+        response = requests.Response()
+        response.status_code = status_code
+        response.url = "https://sems.example/api/control"
+        with (
+            patch.object(
+                self.api,
+                "_get_authenticated_request_context",
+                return_value=("https://sems.example/api/control", {}, 1),
+            ),
+            patch.object(
+                self.api,
+                "_make_http_request",
+                side_effect=requests.HTTPError(
+                    "service unavailable", response=response
+                ),
+            ),
+            pytest.raises(HomeAssistantError, match="temporarily unreachable"),
+        ):
+            self.api.change_status(
+                "inverter123",
+                2,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        mock_functions.assert_called_once()
+
+    @patch.object(
+        SemsApi,
+        "getInverterControlFunctions",
+        return_value={
+            "functions": [
+                {
+                    "translateKey": "shutdown",
+                    "address": "40331",
+                    "id": "function123",
+                    "controlAttr": '[{"transKey":"shutdown","value":"2"}]',
+                }
+            ]
+        },
+    )
+    def test_change_status_reports_ordinary_http_failure_as_permission(
+        self, mock_functions
+    ):
+        """Ordinary HTTP failures keep the existing permission guidance."""
+        response = requests.Response()
+        response.status_code = 404
+        response.url = "https://sems.example/api/control"
+        with (
+            patch.object(
+                self.api,
+                "_get_authenticated_request_context",
+                return_value=("https://sems.example/api/control", {}, 1),
+            ),
+            patch.object(
+                self.api,
+                "_make_http_request",
+                side_effect=requests.HTTPError("not found", response=response),
+            ),
+            pytest.raises(
+                HomeAssistantError,
+                match="remote-control permission",
+            ),
+        ):
+            self.api.change_status(
+                "inverter123",
+                2,
+                plant_id="station123",
+                device_name="Inverter",
+            )
+
+        mock_functions.assert_called_once()
 
     @patch.object(SemsApi, "getInverterControlFunctions")
     def test_change_status_rejects_unsupported_web_status(self, mock_functions):
@@ -4202,9 +4656,7 @@ class TestSemsApi:
     def test_change_status_rejects_malformed_control_attributes(
         self, mock_functions, mock_web_control
     ):
-        with pytest.raises(
-            HomeAssistantError, match=r"SEMS\+ Web control was rejected"
-        ):
+        with pytest.raises(HomeAssistantError, match="control metadata was invalid"):
             self.api.change_status(
                 "inverter123",
                 2,
