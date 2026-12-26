@@ -519,6 +519,7 @@ class TestSemsApi:
 
     def test_authentication_credential_rejection_preempts_transport_outage(self):
         """A parsed credential rejection wins over a fallback transport outage."""
+
         def reject_web_login(_username, _password):
             self.api._extract_login_token(
                 {"code": "1001", "msg": "invalid", "data": {}},
@@ -1222,16 +1223,16 @@ class TestSemsApi:
             )
 
     def test_optional_station_flow_propagates_rate_limit(self):
-        """Station-flow rate limits remain coordinator-retryable."""
-        with (
-            patch.object(
-                SemsApi,
-                "getWebStationFlow",
-                side_effect=SemsRateLimitedError(9),
-            ),
-            pytest.raises(SemsRateLimitedError),
+        """Station-flow rate limits degrade to source unavailability."""
+        with patch.object(
+            SemsApi,
+            "getWebStationFlow",
+            side_effect=SemsRateLimitedError(9),
         ):
-            self.api._fetch_optional_station_flow("station", False, 2)
+            assert self.api._fetch_optional_station_flow("station", False, 2) == (
+                {},
+                True,
+            )
 
     @pytest.mark.parametrize("status_code", [408, 503])
     def test_station_flow_http_transport_error_is_connection_error(self, status_code):

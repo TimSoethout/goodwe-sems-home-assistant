@@ -1997,12 +1997,11 @@ class SemsApi:
             if not flow:
                 return {}, True
             return flow, False
-        except SemsRateLimitedError:
-            raise
         except (
             OutOfRetries,
             SemsConnectionError,
             SemsPermissionError,
+            SemsRateLimitedError,
         ) as err:
             _LOGGER.debug("SEMS station flow unavailable (%s)", type(err).__name__)
             return {}, True
