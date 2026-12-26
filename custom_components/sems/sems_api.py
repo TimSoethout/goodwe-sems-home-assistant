@@ -1558,7 +1558,7 @@ class SemsApi:
         except SemsPermissionError:
             self._remember_failure(cache_key, "permission")
             raise
-        except (OutOfRetries, SemsRateLimitedError) as err:
+        except (OutOfRetries, SemsConnectionError, SemsRateLimitedError) as err:
             _LOGGER.debug(
                 "SEMS %s statistics unavailable (%s)",
                 dimension,
@@ -1885,7 +1885,7 @@ class SemsApi:
                 "SEMS station statistics unavailable (%s)", type(err).__name__
             )
             return cached_statistics
-        except (OutOfRetries, SemsRateLimitedError) as err:
+        except (OutOfRetries, SemsConnectionError, SemsRateLimitedError) as err:
             _LOGGER.debug(
                 "SEMS station statistics unavailable (%s)", type(err).__name__
             )
@@ -1924,7 +1924,12 @@ class SemsApi:
                     is_web=True,
                     token_type=_WEB_STATION_PRODUCTION_ENDPOINT.token_type,
                 )
-            except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
+            except (
+                OutOfRetries,
+                SemsConnectionError,
+                SemsPermissionError,
+                SemsRateLimitedError,
+            ) as err:
                 _LOGGER.debug(
                     "SEMS station production unavailable (%s)", type(err).__name__
                 )
@@ -2038,7 +2043,7 @@ class SemsApi:
                 type(err).__name__,
             )
             unavailable_sources.add("telemetry")
-        except (OutOfRetries, SemsRateLimitedError) as err:
+        except (OutOfRetries, SemsConnectionError, SemsRateLimitedError) as err:
             _LOGGER.debug(
                 "SEMS+ inverter telemetry unavailable for %s (%s)",
                 redact_value(serial_number),
@@ -2064,7 +2069,7 @@ class SemsApi:
                 type(err).__name__,
             )
             unavailable_sources.add("counters")
-        except (OutOfRetries, SemsRateLimitedError) as err:
+        except (OutOfRetries, SemsConnectionError, SemsRateLimitedError) as err:
             _LOGGER.debug(
                 "SEMS+ inverter counters unavailable for %s (%s)",
                 redact_value(serial_number),
@@ -2227,6 +2232,7 @@ class SemsApi:
                     )
                 except (
                     OutOfRetries,
+                    SemsConnectionError,
                     SemsPermissionError,
                     SemsRateLimitedError,
                 ) as err:
@@ -2278,7 +2284,12 @@ class SemsApi:
                 inverters,
                 include_last_month=include_last_month,
             )
-        except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
+        except (
+            OutOfRetries,
+            SemsConnectionError,
+            SemsPermissionError,
+            SemsRateLimitedError,
+        ) as err:
             _LOGGER.debug(
                 "SEMS station statistics unavailable (%s)",
                 type(err).__name__,
@@ -2636,7 +2647,12 @@ class SemsApi:
                         is_web=True,
                         token_type=endpoint.token_type,
                     )
-            except (OutOfRetries, SemsRateLimitedError, SemsPermissionError) as err:
+            except (
+                OutOfRetries,
+                SemsConnectionError,
+                SemsRateLimitedError,
+                SemsPermissionError,
+            ) as err:
                 _LOGGER.debug(
                     "SEMS EV charger %s unavailable for %s (%s)",
                     name,
@@ -2679,7 +2695,12 @@ class SemsApi:
                     is_web=True,
                     token_type="web",
                 )
-            except (OutOfRetries, SemsRateLimitedError, SemsPermissionError) as err:
+            except (
+                OutOfRetries,
+                SemsConnectionError,
+                SemsRateLimitedError,
+                SemsPermissionError,
+            ) as err:
                 _LOGGER.debug(
                     "SEMS EV charger %s unavailable for %s (%s)",
                     key,
@@ -2715,7 +2736,12 @@ class SemsApi:
                     is_web=True,
                     token_type="web",
                 )
-            except (OutOfRetries, SemsRateLimitedError, SemsPermissionError) as err:
+            except (
+                OutOfRetries,
+                SemsConnectionError,
+                SemsRateLimitedError,
+                SemsPermissionError,
+            ) as err:
                 _LOGGER.debug(
                     "SEMS EV charger detail unavailable for %s (%s)",
                     redact_value(serial_number),
@@ -3150,7 +3176,7 @@ class SemsApi:
                     is_web=True,
                     token_type=_WEB_TELECOUNTING_ENDPOINT.token_type,
                 )
-            except (OutOfRetries, SemsRateLimitedError) as err:
+            except (OutOfRetries, SemsConnectionError, SemsRateLimitedError) as err:
                 last_error = err
                 continue
             if result is None:
@@ -3297,7 +3323,12 @@ class SemsApi:
                 telemetry = self.getBatterySystemTelemetry(
                     powerStationId, serial_number
                 )
-            except (OutOfRetries, SemsPermissionError, SemsRateLimitedError) as err:
+            except (
+                OutOfRetries,
+                SemsConnectionError,
+                SemsPermissionError,
+                SemsRateLimitedError,
+            ) as err:
                 _LOGGER.debug(
                     "SEMS battery telemetry unavailable for %s (%s)",
                     redact_value(serial_number),
