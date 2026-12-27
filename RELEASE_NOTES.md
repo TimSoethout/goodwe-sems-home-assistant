@@ -2,6 +2,94 @@
 
 ## Unreleased
 
+## 12.0.0 - 2026-12-27
+
+## Improve SEMS+ availability, compatibility, and reliability
+
+- Discover and preserve SEMS+ micro-inverter, station, battery, cabinet,
+  EV-charger, and smart-meter entities through partial or unavailable
+  refreshes.
+- Reconcile dynamic EV charger entities across sensor, switch, number, and
+  select platforms, with missing chargers retired only after three consecutive
+  missing refreshes.
+- Read model-specific immediate-charging controls and keep valid counters
+  available during telemetry, telecounting, and HTTP 429 failures.
+- Modernize account setup and reconfiguration, preserve registry customizations
+  when reconfiguration fails, and classify transient API failures accurately.
+- Improve localization with a Basque translation and keep legacy entity IDs and
+  authentication compatibility available.
+
+### Prerelease history
+
+- **12.0.0-beta.4 - 2026-12-26** — harden account reconfiguration and
+  source-specific failure handling, and normalize EV charger boolean values.
+- **12.0.0-beta.3 - 2026-12-23** — improve immediate-charging controls,
+  nighttime hybrid-inverter PV reporting, telecounting counters, and add
+  Basque localization.
+- **12.0.0-beta.2 - 2026-12-11** — improve account setup, transient failure
+  classification, device-registry compatibility, and Home Assistant API usage.
+- **12.0.0-beta.1 - 2026-12-08** — add micro-inverter support, partial snapshot
+  preservation, EV charger reconciliation, account reconfiguration, and remove
+  legacy monitoring and control fallbacks.
+
+### Compatibility and limitations
+
+- No configuration or entity migration is required.
+- Legacy authentication remains available, but SEMS+ accounts should use the
+  SEMS+ Web account and gateway for station monitoring and control.
+- SEMS+ can still return HTTP 429 or temporary unavailable optional data;
+  available source data and valid counters recover on later polls.
+- Immediate-charging reads use inverter-menu function IDs first and legacy IDs
+  as a fallback. Unsupported or failed readings leave the affected entities
+  unavailable.
+- Micro-inverter monitoring requires the captured `MICRO_INVERTER` device type.
+- EV Start/Stop remains unavailable until the charge mode is known.
+- Restart and battery controls require SEMS+ remote-control permission.
+- A live six-battery installation and additional inverter firmware remain
+  unverified; verify Start/Stop and battery controls for your hardware.
+- Live SEMS control hardware behavior remains to be verified separately.
+
+### Related
+
+- [#275](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/275) -
+  SEMS+ micro-inverter discovery.
+- [#350](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/350) -
+  model-specific immediate-charging function IDs.
+- [#390](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/390) -
+  reconfiguration registry rollback.
+- [#391](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/391) -
+  optional station-flow transport failures.
+- [#392](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/392) -
+  mixed authentication outcomes.
+- [#393](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/393) -
+  transient control failure classification.
+- [#394](https://github.com/TimSoethout/goodwe-sems-home-assistant/issues/394) -
+  EV charger string boolean values.
+- [#395](https://github.com/TimSoethout/goodwe-sems-home-assistant/pull/395) -
+  failure-handling boundary fixes.
+
+### Contributors
+
+- [@neviim](https://github.com/neviim) - micro-inverter issue report and
+  workaround.
+- [@dobrovodskyroman-source](https://github.com/dobrovodskyroman-source) -
+  immediate-charging issue report, diagnostics, and installation testing.
+- [@bycorekci](https://github.com/bycorekci) - micro-inverter and
+  immediate-charging implementation and regression coverage.
+- [@kieranlee1970](https://github.com/kieranlee1970) - hybrid-inverter issue
+  report and PV-source diagnosis.
+- [@maegras](https://github.com/maegras) - HomeKit PV fix and installation
+  validation.
+- [@lasharor](https://github.com/lasharor) - period-counter implementation and
+  counter validation.
+- [@jokinzengotita](https://github.com/jokinzengotita) - Basque translation and
+  language review.
+- [@TimSoethout](https://github.com/TimSoethout) - implementation, review,
+  captures, typed refactors, and release preparation.
+- [@Copilot](https://github.com/apps/copilot-swe-agent) - implementation,
+  regression coverage, and validation.
+- [@claude](https://github.com/claude) - period-counter implementation support.
+
 ## 12.0.0-beta.4 - 2026-12-26
 
 ## Harden account and failure handling
