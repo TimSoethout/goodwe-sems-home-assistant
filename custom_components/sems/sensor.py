@@ -430,7 +430,6 @@ def sensor_options_for_data(  # noqa: C901
                 SensorDeviceClass.CURRENT,
                 UnitOfElectricCurrent.AMPERE,
                 SensorStateClass.MEASUREMENT,
-                0,
             )
             for idx in range(1, 5)
         ]
@@ -443,7 +442,6 @@ def sensor_options_for_data(  # noqa: C901
                 SensorDeviceClass.POWER,
                 UnitOfPower.WATT,
                 SensorStateClass.MEASUREMENT,
-                0,
             )
             for idx in range(1, 5)
         ]

@@ -797,6 +797,47 @@ async def test_web_meter_data_keeps_registered_homekit_serial(
     )
 
 
+@pytest.mark.parametrize(
+    ("field", "factor", "expected"),
+    [
+        ("ipv2", "MPPT-2:Ipv", 4.3),
+        ("ppv2", "MPPT-2:Ppv", 1035.44),
+    ],
+)
+def test_pv_string_zero_is_a_measurement(
+    field: str, factor: str, expected: float
+) -> None:
+    """Keep zero current and power distinct from missing MPPT telemetry."""
+    path = Path(__file__).parent.parent / "api_examples" / "telemetry_three_phase.json"
+    data = json.loads(path.read_text(encoding="utf-8"))["data"]
+    api = SemsApi(Mock(), "user", "pass")
+
+    def read_sensor() -> SemsInverterSensor:
+        with patch.object(api, "_make_api_call", return_value=data):
+            telemetry = api.getWebInverterTelemetry("station", "INV1")
+        coordinator = Mock(data=SemsData(inverters={"INV1": telemetry}))
+        description = next(
+            sensor
+            for sensor in sensor_options_for_data(coordinator.data)
+            if sensor.unique_id == f"INV1-{field}"
+        )
+        return SemsInverterSensor(coordinator, description)
+
+    assert float(read_sensor().native_value) == pytest.approx(expected)
+    measurement = next(
+        item for group in data for item in group["factors"] if item["code"] == factor
+    )
+    measurement["data"] = "0.0"
+    sensor = read_sensor()
+    assert sensor.native_value == 0
+    assert sensor.entity_registry_enabled_default
+
+    measurement["data"] = None
+    missing = read_sensor()
+    assert missing.native_value is None
+    assert not missing.entity_registry_enabled_default
+
+
 async def test_captured_semsplus_meter_data_reaches_homekit_sensors(
     hass: HomeAssistant,
     enable_custom_integrations: None,
